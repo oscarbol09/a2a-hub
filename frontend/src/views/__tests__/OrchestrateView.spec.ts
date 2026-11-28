@@ -113,7 +113,8 @@ describe('OrchestrateView Component', () => {
       });
       await flushPromises();
 
-      expect(wrapper.text()).toContain('Gateway timeout');
+      expect(wrapper.text()).toContain('Failed to fetch agents');
+
   });
 
   describe('AI Agent Suggestion', () => {

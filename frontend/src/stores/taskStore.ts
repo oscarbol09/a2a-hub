@@ -26,10 +26,11 @@ export const useTaskStore = defineStore('taskStore', () => {
         void fetchTask(response.data.id, true);
       }
       return response.data;
-    } catch (err: any) {
-      error.value = getApiErrorMessage(err, "Failed to submit task");
+    }     catch (err: any) {
+      error.value = getApiErrorMessage(err, err?.message || 'Failed to submit task');
       throw err;
-    } finally {
+    }
+    finally {
       isLoading.value = false;
     }
   };
