@@ -1,18 +1,24 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue';
+import { ref, onMounted, computed, watch } from 'vue';
 import { useTaskStore } from '../stores/taskStore';
-import { agentsApi, type Agent, orchestrationApi } from '../services/api';
-import { wsService } from '../services/websocket';
+import {useAgentStore } from '../stores/agentStore';
+import { orchestrationApi } from '../services/api';
+import { getApiErrorMessage } from '../services/apiError';
 import TaskTimeline from '../components/TaskTimeline.vue';
 import { Send, AlertCircle, Sparkles } from 'lucide-vue-next';
 
 const taskStore = useTaskStore();
-const agents = ref<Agent[]>([]);
+const agentStore = useAgentStore();
+
+const agents = computed(() =>
+  agentStore.agents.filter(a => a.status === 'HEALTHY' || a.status === 'DEGRADED'));
 const selectedAgentId = ref('');
 const payloadInput = ref('{\n  "query": "Hello Agent"\n}');
 const runAsynchronously = ref(true);
-const isLoadingAgents = ref(false);
-const error = ref<string | null>(null);
+
+const validationError = ref<string | null>(null);
+
+
 
 const aiTaskDescription = ref('');
 const isSuggesting = ref(false);
@@ -22,25 +28,28 @@ const aiSuggestionSource = ref<string | null>(null);
 const aiSuggestionFallback = ref(false);
 const aiConfidence = ref<number | null>(null);
 
-onMounted(async () => {
-  wsService.connect();
-  isLoadingAgents.value = true;
-  try {
-    const res = await agentsApi.getAll();
-    agents.value = res.data.filter(a => a.status === 'HEALTHY' || a.status === 'DEGRADED');
-    if (agents.value.length > 0) {
-      selectedAgentId.value = agents.value[0].id;
+const displayError = computed(() => validationError.value || taskStore.error || agentStore.error);
+
+
+watch(
+  agents,
+  (availableAgents) => {
+    if (availableAgents.length === 0) {
+      selectedAgentId.value = '';
+    } else if (!availableAgents.some(a => a.id === selectedAgentId.value)) {
+      selectedAgentId.value = availableAgents[0].id;
     }
-  } catch (err: any) {
-    error.value = 'Failed to load active agents. ' + (err.message || '');
-  } finally {
-    isLoadingAgents.value = false;
-  }
+  },
+  { immediate: true }
+);
+onMounted(async () => {
+  agentStore.initWebSocket();
+  await agentStore.fetchAgents();
 });
 
 const submitTask = async () => {
   if (!selectedAgentId.value) {
-    error.value = 'Please select an agent.';
+    validationError.value = 'Please select an agent.';
     return;
   }
   
@@ -49,18 +58,18 @@ const submitTask = async () => {
   try {
     payloadObj = JSON.parse(payloadStr);
   } catch (err) {
-    error.value = 'Invalid JSON in payload.';
+    validationError.value = 'Invalid JSON in payload.';
     return;
   }
 
-  error.value = null;
+  validationError.value = null;
   taskStore.clearTask();
   
-  try {
-    await taskStore.submitTask(selectedAgentId.value, payloadObj, runAsynchronously.value);
-  } catch (err: any) {
-    error.value = err.message || 'Failed to submit task.';
-  }
+ try {
+  await taskStore.submitTask(selectedAgentId.value, payloadObj, runAsynchronously.value);
+} catch {
+  // Error message is captured in taskStore.error via getApiErrorMessage
+}
 };
 
 const suggestAgent = async () => {
@@ -80,8 +89,7 @@ const suggestAgent = async () => {
     aiSuggestionFallback.value = !!res.data.fallback;
     aiConfidence.value = res.data.confidenceScore ?? null;
   } catch (err: any) {
-    const detail = err.response?.data?.detail || err.response?.data?.message || err.message;
-    aiSuggestionError.value = detail || 'Failed to get AI suggestion';
+    aiSuggestionError.value = getApiErrorMessage(err, 'Failed to get AI suggestion');
   } finally {
     isSuggesting.value = false;
   }
@@ -155,7 +163,7 @@ const suggestAgent = async () => {
               <select 
                 v-model="selectedAgentId" 
                 class="w-full bg-white border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
-                :disabled="isLoadingAgents"
+                :disabled="agentStore.loading"
               >
                 <option value="" disabled>Select an agent</option>
                 <option v-for="agent in agents" :key="agent.id" :value="agent.id">
@@ -178,15 +186,15 @@ const suggestAgent = async () => {
               Run task asynchronously
             </label>
 
-            <div v-if="error || taskStore.error" class="flex items-start gap-2 p-3 bg-red-50 text-red-700 rounded-lg text-sm border border-red-100">
+            <div v-if="displayError" class="flex items-start gap-2 p-3 bg-red-50 text-red-700 rounded-lg text-sm border border-red-100">
               <AlertCircle class="w-4 h-4 mt-0.5 shrink-0" />
-              <span>{{ error || taskStore.error }}</span>
+              <span>{{ displayError}}</span>
             </div>
 
             <button 
               type="submit" 
               class="w-full flex items-center justify-center gap-2 bg-blue-600 hover:bg-blue-700 text-white font-medium px-4 py-2 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
-              :disabled="taskStore.isLoading || isLoadingAgents || !selectedAgentId"
+              :disabled="taskStore.isLoading || agentStore.loading || !selectedAgentId"
             >
               <Send class="w-4 h-4" />
               <span>Submit Task</span>

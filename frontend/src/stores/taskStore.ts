@@ -2,6 +2,7 @@ import { defineStore } from 'pinia';
 import { onScopeDispose, ref } from 'vue';
 import { tasksApi, type TaskDto } from '../services/api';
 import { wsService, type TaskUpdatedEvent } from '../services/websocket';
+import { getApiErrorMessage } from '../services/apiError';
 
 const terminalStates = new Set(['COMPLETED', 'FAILED', 'CANCELLED']);
 
@@ -26,7 +27,7 @@ export const useTaskStore = defineStore('taskStore', () => {
       }
       return response.data;
     } catch (err: any) {
-      error.value = err.response?.data?.message || err.message || 'Failed to submit task';
+      error.value = getApiErrorMessage(err, "Failed to submit task");
       throw err;
     } finally {
       isLoading.value = false;

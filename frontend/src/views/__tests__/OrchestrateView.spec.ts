@@ -3,7 +3,8 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { setActivePinia, createPinia } from 'pinia';
 import OrchestrateView from '../OrchestrateView.vue';
 import TaskTimeline from '../../components/TaskTimeline.vue';
-import { agentsApi, orchestrationApi, tasksApi, type Agent, type TaskDto } from '../../services/api';
+import { api, orchestrationApi, tasksApi, type Agent, type TaskDto } from '../../services/api';
+import { useAgentStore } from '../../stores/agentStore';
 import { wsService } from '../../services/websocket';
 import { useTaskStore } from '../../stores/taskStore';
 
@@ -75,7 +76,7 @@ describe('OrchestrateView Component', () => {
 
   describe('Agent Loading & Dropdown', () => {
     it('loads active agents and populates agent select dropdown while filtering out offline agents', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1, mockAgent2, mockOfflineAgent],
       } as any);
 
@@ -84,7 +85,7 @@ describe('OrchestrateView Component', () => {
       });
       await flushPromises();
 
-      expect(agentsApi.getAll).toHaveBeenCalledTimes(1);
+      expect(api.get).toHaveBeenCalledWith('/agents');
       expect(wsService.connect).toHaveBeenCalledTimes(1);
 
       // Verify dropdown select options
@@ -105,20 +106,19 @@ describe('OrchestrateView Component', () => {
     });
 
     it('renders error message when loading active agents fails', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockRejectedValueOnce(new Error('Gateway timeout'));
+      vi.spyOn(api, 'get').mockRejectedValueOnce(new Error('Gateway timeout'));
 
       const wrapper = mount(OrchestrateView, {
         global: { plugins: [pinia] },
       });
       await flushPromises();
 
-      expect(wrapper.text()).toContain('Failed to load active agents. Gateway timeout');
-    });
+      expect(wrapper.text()).toContain('Gateway timeout');
   });
 
   describe('AI Agent Suggestion', () => {
     it('requests AI suggestion and sets selectedAgentId, reasoning, and Gemini badge when source is LLM_REASONING', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1, mockAgent2],
       } as any);
 
@@ -164,7 +164,7 @@ describe('OrchestrateView Component', () => {
     });
 
     it('renders fallback badge and styling when suggestion source is VECTOR_FALLBACK', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1, mockAgent2],
       } as any);
 
@@ -204,7 +204,7 @@ describe('OrchestrateView Component', () => {
     });
 
     it('displays error banner when suggestAgent fails', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1],
       } as any);
 
@@ -228,7 +228,7 @@ describe('OrchestrateView Component', () => {
     });
 
     it('does not dispatch suggest call if task description is empty', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1],
       } as any);
       const suggestSpy = vi.spyOn(orchestrationApi, 'suggest');
@@ -246,7 +246,7 @@ describe('OrchestrateView Component', () => {
 
   describe('Task Submission & TaskTimeline Integration', () => {
     it('displays error message and does not submit task when payload contains invalid JSON', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1],
       } as any);
 
@@ -274,7 +274,7 @@ describe('OrchestrateView Component', () => {
     });
 
     it('displays error when attempting to submit with no agent selected', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [],
       } as any);
 
@@ -291,7 +291,7 @@ describe('OrchestrateView Component', () => {
     });
 
     it.each([true, false])('submits valid JSON with async mode %s and displays TaskTimeline', async (runAsynchronously) => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1],
       } as any);
 
@@ -344,7 +344,7 @@ describe('OrchestrateView Component', () => {
     });
 
     it('displays error message when taskStore.submitTask fails', async () => {
-      vi.spyOn(agentsApi, 'getAll').mockResolvedValueOnce({
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
         data: [mockAgent1],
       } as any);
 
@@ -367,4 +367,52 @@ describe('OrchestrateView Component', () => {
       expect(wrapper.text()).toContain('Agent endpoint unreachable');
     });
   });
+      it('displays RFC 7807 detail error from taskStore without shadowing with generic Axios error', async () => {
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
+        data: [mockAgent1],
+      } as any);
+
+      vi.spyOn(tasksApi, 'submitTask').mockRejectedValueOnce({
+        message: 'Request failed with status code 409',
+        response: {
+          data: {
+            title: 'Conflict',
+            detail: 'Agent is currently offline',
+          },
+        },
+      });
+
+      const wrapper = mount(OrchestrateView, {
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+
+      await wrapper.find('form').trigger('submit');
+      await flushPromises();
+
+      expect(wrapper.text()).toContain('Agent is currently offline');
+      expect(wrapper.text()).not.toContain('Request failed with status code 409');
+    });
+
+    it('updates dropdown and selectedAgentId reactively when an agent goes OFFLINE', async () => {
+      vi.spyOn(api, 'get').mockResolvedValueOnce({
+        data: [{ ...mockAgent1 }, { ...mockAgent2 }],
+      } as any);
+
+      const wrapper = mount(OrchestrateView, {
+        global: { plugins: [pinia] },
+      });
+      await flushPromises();
+
+      expect((wrapper.vm as any).selectedAgentId).toBe('agent-1');
+
+      const agentStore = useAgentStore();
+      agentStore.agents[0].status = 'OFFLINE';
+      await flushPromises();
+
+      expect(wrapper.text()).not.toContain('DataAnalyzerAgent');
+      expect((wrapper.vm as any).selectedAgentId).toBe('agent-2');
+    });
+
+ });
 });

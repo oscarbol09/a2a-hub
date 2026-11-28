@@ -1,4 +1,6 @@
+
 <script setup lang="ts">
+import { getApiErrorMessage } from '../services/apiError';
 import { ref, onMounted, onUnmounted } from 'vue';
 import { discoveryApi, type Agent, type SkillSummary, type TagSummary } from '../services/api';
 import AgentCardComponent from '../components/AgentCard.vue';
@@ -37,8 +39,7 @@ const runSearch = async (fetchAgents: () => Promise<Agent[]>, fallbackError: str
     if (requestId === searchRequestId) agents.value = results;
   } catch (err) {
     if (requestId === searchRequestId) {
-      const response = (err as { response?: { data?: { message?: string } } } | null)?.response;
-      error.value = response?.data?.message || fallbackError;
+      error.value = getApiErrorMessage(err, fallbackError);
     }
   } finally {
     if (requestId === searchRequestId) loading.value = false;
