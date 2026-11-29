@@ -109,7 +109,7 @@ class TaskServiceEndpointTest {
     void resolvesRootRelativeEndpointAgainstRegisteredOrigin(Object declaration) {
         agent.setUrl("https://registered.example:8443/root");
         interfaces(List.of(declaration));
-        String endpoint = "https://registered.example:8443/api/tasks?mode=fast";
+        String endpoint = "https://registered.example:8443/root/api/tasks?mode=fast";
         server.expect(requestTo(endpoint)).andExpect(method(HttpMethod.POST))
                 .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
 
@@ -118,6 +118,59 @@ class TaskServiceEndpointTest {
         order.verify(validator).validateSafeRemoteUrl(agent.getUrl());
         order.verify(validator).validateSafeRemoteUrl(endpoint);
         order.verify(persistence).createSubmittedTask(eq(agent), any(), any());
+        server.verify();
+    }
+
+
+    static Stream<Arguments> relativeEndpoints() {
+        return Stream.of(
+                Arguments.of("tasks", "https://registered.example/agents/weather/tasks"),
+                Arguments.of("v1/tasks", "https://registered.example/agents/weather/v1/tasks"),
+                Arguments.of("/tasks", "https://registered.example/agents/weather/tasks"),
+                Arguments.of(Map.of("url", "tasks"), "https://registered.example/agents/weather/tasks"));
+    }
+
+    @ParameterizedTest
+    @MethodSource("relativeEndpoints")
+    void resolvesRelativePathsInsideRegisteredAgentBase(Object declaration, String expected) {
+        agent.setUrl("https://registered.example/agents/weather");
+        interfaces(List.of(declaration));
+        agent.setAuthType("BEARER");
+        agent.setAuthTokenEnc("secret-token");
+        server.expect(requestTo(expected))
+                .andExpect(header("Authorization", "Bearer secret-token"))
+                .andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+
+        assertThat(submit(false).task().state()).isEqualTo("COMPLETED");
+        verify(validator).validateSafeRemoteUrl(expected);
+        server.verify();
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {
+            "https://registered.example/agents/other/tasks",
+            "https://registered.example/agents/weather-evil/tasks",
+            "https://registered.example/agents/weather/../admin",
+            "https://registered.example/agents/weather/%2e%2e/admin",
+            "/../admin",
+            "../../admin",
+    })
+    void doesNotSendAgentCredentialsOutsideRegisteredBasePath(String endpoint) {
+        agent.setUrl("https://registered.example/agents/weather");
+        agent.setAuthType("BEARER");
+        agent.setAuthTokenEnc("secret-token");
+        interfaces(List.of(endpoint));
+        assertRejected();
+        verifyNoInteractions(validator);
+    }
+
+    @Test
+    void stillPermitsUnauthenticatedAbsoluteSiblingEndpoints() {
+        String endpoint = "https://registered.example/agents/other/tasks";
+        agent.setUrl("https://registered.example/agents/weather");
+        interfaces(List.of(endpoint));
+        server.expect(requestTo(endpoint)).andRespond(withSuccess("{}", MediaType.APPLICATION_JSON));
+        assertThat(submit(false).task().state()).isEqualTo("COMPLETED");
         server.verify();
     }
 
@@ -156,6 +209,7 @@ class TaskServiceEndpointTest {
     @ParameterizedTest
     @ValueSource(strings = {"https://registered.example/api/tasks", "HTTPS://REGISTERED.EXAMPLE:443/api/tasks"})
     void forwardsCredentialsOnlyToSameOriginIncludingDefaultPort(String endpoint) {
+        agent.setUrl("https://registered.example");
         interfaces(List.of(new AgentCard.AgentInterface(endpoint, null, "1.0")));
         agent.setAuthType("BEARER");
         agent.setAuthTokenEnc("Bearer original-token");
@@ -169,7 +223,7 @@ class TaskServiceEndpointTest {
     @ParameterizedTest
     @ValueSource(strings = {"https://registered.example/api/tasks", "http://REGISTERED.EXAMPLE:80/api/tasks"})
     void handlesApiKeyAndHttpDefaultPort(String endpoint) {
-        if (endpoint.startsWith("http:")) agent.setUrl("http://registered.example/root");
+        agent.setUrl(endpoint.startsWith("http:") ? "http://registered.example" : "https://registered.example");
         interfaces(List.of(endpoint));
         agent.setAuthType("API_KEY");
         agent.setAuthTokenEnc("api-key");
@@ -264,7 +318,7 @@ class TaskServiceEndpointTest {
     @ParameterizedTest
     @MethodSource("executionFailures")
     void asyncUsesCapturedEndpointAndCredentialsAndPersistsTerminalFailure(ResponseCreator response, String detail) {
-        String endpoint = "https://registered.example/custom/tasks";
+        String endpoint = "https://registered.example/root/custom/tasks";
         interfaces(List.of(endpoint));
         agent.setAuthType("BEARER");
         agent.setAuthTokenEnc("original-token");
