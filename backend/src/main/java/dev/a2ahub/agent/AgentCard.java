@@ -45,7 +45,7 @@ public record AgentCard(
             } else if (item instanceof String s) {
                 String value = s.trim();
                 // Keep path and URL declarations separate from legacy protocol labels.
-                result.add(URI_SCHEME.matcher(value).find() || value.startsWith("/")
+                result.add(URI_SCHEME.matcher(value).find() || value.startsWith("/") || value.equals("tasks") || value.contains("/")
                         ? new AgentInterface(value, "HTTP+JSON", "1.0")
                         : new AgentInterface(null, s, "1.0"));
             } else if (item instanceof Map<?, ?> m) {
