@@ -79,6 +79,11 @@ services:
       # to prevent SSRF and DNS rebinding attacks targeting loopback, RFC 1918 private ranges, and cloud metadata endpoints.
       A2AHUB_SECURITY_SSRF_ALLOW_PRIVATE_NETWORKS: "true"
       A2A_HUB_BOOTSTRAP_AGENTS: "http://weather-agent:8081,http://calculator-agent:8082"
+      # Only the dashboard Nginx container is a trusted forwarding peer.
+      A2A_HUB_TRUSTED_PROXIES: "${A2A_HUB_FRONTEND_PROXY_IP:-172.30.240.10}"
+    networks:
+      - default
+      - frontend_backend
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,6 +109,9 @@ services:
       - ALL
     security_opt:
       - no-new-privileges:true
+    networks:
+      frontend_backend:
+        ipv4_address: ${A2A_HUB_FRONTEND_PROXY_IP:-172.30.240.10}
     depends_on:
       backend:
         condition: service_healthy
@@ -113,6 +121,12 @@ services:
       timeout: 5s
       retries: 3
       start_period: 5s
+
+networks:
+  frontend_backend:
+    ipam:
+      config:
+        - subnet: ${A2A_HUB_FRONTEND_PROXY_SUBNET:-172.30.240.0/24}
 
 volumes:
   postgres_data:
