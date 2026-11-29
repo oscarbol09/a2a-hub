@@ -34,10 +34,15 @@ public class AgentDiscoveryService {
      * Executes index-backed search across agents using PostgreSQL GIN and text matching.
      */
     public List<Agent> discover(String skill, String tag, String capability, String query, int page, int size) {
-        String cleanSkill = sanitizeParam(skill);
+        return discoverIndexed(skill, tag, capability, query, page, size, false);
+    }
+
+    private List<Agent> discoverIndexed(String skill, String tag, String capability, String query,
+                                        int page, int size, boolean activeOnly) {
+        String cleanSkill = sanitizeLikeParam(skill);
         String cleanTag = sanitizeParam(tag);
         String cleanCapability = sanitizeParam(capability);
-        String cleanQuery = sanitizeParam(query);
+        String cleanQuery = sanitizeLikeParam(query);
 
         int safePage = Math.max(0, page);
         int safeSize = Math.min(Math.max(1, size), 100);
@@ -48,6 +53,7 @@ public class AgentDiscoveryService {
                 cleanTag,
                 cleanCapability,
                 cleanQuery,
+                activeOnly,
                 pageable
         );
 
@@ -63,7 +69,7 @@ public class AgentDiscoveryService {
      */
     public List<ScoredAgent> discoverSemanticWithScores(String query, int limit) {
         if (query == null || query.isBlank()) {
-            return discover(null, null, null, null, 0, limit).stream()
+            return discoverIndexed(null, null, null, null, 0, limit, true).stream()
                     .map(a -> new ScoredAgent(a, null))
                     .toList();
         }
@@ -72,7 +78,7 @@ public class AgentDiscoveryService {
         String queryVector = embeddingService.generateEmbedding(query);
 
         if (queryVector == null) {
-            return discover(null, null, null, query, 0, safeLimit).stream()
+            return discoverIndexed(null, null, null, query, 0, safeLimit, true).stream()
                     .map(a -> new ScoredAgent(a, null))
                     .toList();
         }
@@ -100,7 +106,7 @@ public class AgentDiscoveryService {
             log.warn("pgvector search failed or no embeddings found: {}. Falling back to text search.", e.getMessage());
         }
 
-        return discover(null, null, null, query, 0, safeLimit).stream()
+        return discoverIndexed(null, null, null, query, 0, safeLimit, true).stream()
                 .map(a -> new ScoredAgent(a, null))
                 .toList();
     }
@@ -157,6 +163,13 @@ public class AgentDiscoveryService {
             return null;
         }
         return param.trim();
+    }
+
+    private String sanitizeLikeParam(String param) {
+        String clean = sanitizeParam(param);
+        if (clean == null) return null;
+        // Treat wildcard input literally, including the chosen escape character.
+        return clean.replace("!", "!!").replace("%", "!%").replace("_", "!_");
     }
 
     public record SkillSummary(String skillId, String name, String description, List<String> tags, long agentCount, List<UUID> agentIds) {}
