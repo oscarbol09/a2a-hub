@@ -192,6 +192,21 @@ public class TaskService {
         if (sendsCredentials && !sameOrigin) {
             throw new IllegalArgumentException("Authenticated task endpoint must share the registered agent origin");
         }
+        // A shared gateway can host several independent agents on one origin.
+        // Do not send one agent's bearer/API credentials to a sibling path.
+        if (sendsCredentials) {
+            String basePath = registered.normalize().getPath();
+            String targetPath = target.normalize().getPath();
+            if (basePath != null && !basePath.isEmpty() && !"/".equals(basePath)) {
+                String prefix = basePath.endsWith("/") ? basePath : basePath + "/";
+                // Encoded path metacharacters are interpreted differently by gateways.
+                // Reject ambiguous encodings rather than risk escaping the agent base.
+                if (target.getRawPath().contains("%")
+                        || (!targetPath.equals(basePath) && !targetPath.startsWith(prefix))) {
+                    throw new IllegalArgumentException("Authenticated task endpoint must remain within the registered agent path");
+                }
+            }
+        }
         return new TaskEndpoint(target.toString(), declaresEndpoint);
     }
 
@@ -200,8 +215,21 @@ public class TaskService {
         try {
             String endpoint = value.trim();
             uri = URI.create(endpoint);
-            if (registered != null && endpoint.startsWith("/") && !endpoint.startsWith("//")) {
-                uri = registered.resolve(uri);
+            if (registered != null && !uri.isAbsolute() && uri.getRawAuthority() == null) {
+                // Root-like and path-relative declarations are scoped to the
+                // registered agent base, not the gateway's origin root.
+                String basePath = registered.getRawPath();
+                if (basePath == null || basePath.isEmpty()) {
+                    basePath = "/";
+                } else if (!basePath.endsWith("/")) {
+                    basePath += "/";
+                }
+                URI base = URI.create(registered.getScheme() + "://"
+                        + registered.getRawAuthority() + basePath);
+                String relative = endpoint.startsWith("/") ? endpoint.substring(1) : endpoint;
+                uri = base.resolve(relative).normalize();
+            } else {
+                uri = uri.normalize();
             }
         } catch (RuntimeException e) {
             // Do not echo untrusted URLs: userinfo or query parameters may contain secrets.
