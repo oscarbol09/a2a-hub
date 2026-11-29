@@ -80,7 +80,7 @@ class AgentDiscoveryServiceTest {
     @Test
     @DisplayName("Should query indexed agents through repository search query")
     void shouldReturnAgentsFromIndexedRepositorySearch() {
-        when(agentRepository.searchIndexedAgents(eq(null), eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(agentRepository.searchIndexedAgents(eq(null), eq(null), eq(null), eq(null), eq(false), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(weatherAgent, calculatorAgent)));
 
         List<Agent> results = discoveryService.discover(null, null, null, null);
@@ -91,7 +91,7 @@ class AgentDiscoveryServiceTest {
     @Test
     @DisplayName("Should pass filter parameters to repository search")
     void shouldFilterBySkill() {
-        when(agentRepository.searchIndexedAgents(eq("air_quality"), eq(null), eq(null), eq(null), any(Pageable.class)))
+        when(agentRepository.searchIndexedAgents(eq("air!_quality"), eq(null), eq(null), eq(null), eq(false), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(weatherAgent)));
 
         List<Agent> results = discoveryService.discover("air_quality", null, null, null);
@@ -146,7 +146,7 @@ class AgentDiscoveryServiceTest {
     void shouldReturnUnscoredResultsWhenEmbeddingFails() {
         String query = "some fallback query";
         when(embeddingService.generateEmbedding(query)).thenReturn(null);
-        when(agentRepository.searchIndexedAgents(eq(null), eq(null), eq(null), eq("some fallback query"), any(Pageable.class)))
+        when(agentRepository.searchIndexedAgents(eq(null), eq(null), eq(null), eq("some fallback query"), eq(true), any(Pageable.class)))
                 .thenReturn(new PageImpl<>(List.of(weatherAgent)));
 
         List<AgentDiscoveryService.ScoredAgent> results = discoveryService.discoverSemanticWithScores(query, 10);
@@ -154,6 +154,32 @@ class AgentDiscoveryServiceTest {
         assertThat(results).hasSize(1);
         assertThat(results.getFirst().agent().getName()).isEqualTo("WeatherAgent");
         assertThat(results.getFirst().similarityScore()).isNull();
+    }
+
+
+    @Test
+    void shouldEscapeWildcardCharactersInLexicalDiscovery() {
+        when(agentRepository.searchIndexedAgents(eq("!%!_!!"),
+                eq(null), eq(null), eq("name!%!!"), eq(false), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(weatherAgent)));
+        assertThat(discoveryService.discover("%_!", null, null, "name%!")).containsExactly(weatherAgent);
+    }
+
+    @Test
+    void shouldExcludeOfflineAgentsFromBlankSemanticFallback() {
+        when(agentRepository.searchIndexedAgents(eq(null), eq(null), eq(null),
+                eq(null), eq(true), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(weatherAgent)));
+        assertThat(discoveryService.discoverSemantic(null, 20)).containsExactly(weatherAgent);
+    }
+
+    @Test
+    void shouldExcludeOfflineAgentsFromTextFallbackWhenEmbeddingsFail() {
+        when(embeddingService.generateEmbedding("weather")).thenReturn(null);
+        when(agentRepository.searchIndexedAgents(eq(null), eq(null), eq(null),
+                eq("weather"), eq(true), any(Pageable.class)))
+                .thenReturn(new PageImpl<>(List.of(weatherAgent)));
+        assertThat(discoveryService.discoverSemantic("weather", 10)).containsExactly(weatherAgent);
     }
 
     @Test
