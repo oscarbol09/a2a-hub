@@ -24,30 +24,33 @@ public interface AgentRepository extends JpaRepository<Agent, UUID> {
     @Query(value = """
         SELECT DISTINCT a.* FROM agents a
         LEFT JOIN agent_skills s ON s.agent_id = a.id
-        WHERE (:tag IS NULL OR :tag = ANY(s.tags))
-          AND (:skill IS NULL OR LOWER(s.skill_id) LIKE LOWER(CONCAT('%', :skill, '%')) OR LOWER(s.name) LIKE LOWER(CONCAT('%', :skill, '%')))
+        WHERE (:activeOnly = FALSE OR a.status IN ('HEALTHY', 'DEGRADED'))
+          AND (:tag IS NULL OR :tag = ANY(s.tags))
+          AND (:skill IS NULL OR LOWER(s.skill_id) LIKE LOWER(CONCAT('%', :skill, '%')) ESCAPE '!' OR LOWER(s.name) LIKE LOWER(CONCAT('%', :skill, '%')) ESCAPE '!')
           AND (:capability IS NULL OR (a.agent_card -> 'capabilities' IS NOT NULL AND jsonb_exists(a.agent_card -> 'capabilities', :capability)))
-          AND (:q IS NULL OR LOWER(a.name) LIKE LOWER(CONCAT('%', :q, '%'))
-                      OR LOWER(a.description) LIKE LOWER(CONCAT('%', :q, '%'))
-                      OR LOWER(s.name) LIKE LOWER(CONCAT('%', :q, '%'))
-                      OR LOWER(s.description) LIKE LOWER(CONCAT('%', :q, '%')))
+          AND (:q IS NULL OR LOWER(a.name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!'
+                      OR LOWER(a.description) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!'
+                      OR LOWER(s.name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!'
+                      OR LOWER(s.description) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!')
         ORDER BY a.name ASC
         """, countQuery = """
         SELECT COUNT(DISTINCT a.id) FROM agents a
         LEFT JOIN agent_skills s ON s.agent_id = a.id
-        WHERE (:tag IS NULL OR :tag = ANY(s.tags))
-          AND (:skill IS NULL OR LOWER(s.skill_id) LIKE LOWER(CONCAT('%', :skill, '%')) OR LOWER(s.name) LIKE LOWER(CONCAT('%', :skill, '%')))
+        WHERE (:activeOnly = FALSE OR a.status IN ('HEALTHY', 'DEGRADED'))
+          AND (:tag IS NULL OR :tag = ANY(s.tags))
+          AND (:skill IS NULL OR LOWER(s.skill_id) LIKE LOWER(CONCAT('%', :skill, '%')) ESCAPE '!' OR LOWER(s.name) LIKE LOWER(CONCAT('%', :skill, '%')) ESCAPE '!')
           AND (:capability IS NULL OR (a.agent_card -> 'capabilities' IS NOT NULL AND jsonb_exists(a.agent_card -> 'capabilities', :capability)))
-          AND (:q IS NULL OR LOWER(a.name) LIKE LOWER(CONCAT('%', :q, '%'))
-                      OR LOWER(a.description) LIKE LOWER(CONCAT('%', :q, '%'))
-                      OR LOWER(s.name) LIKE LOWER(CONCAT('%', :q, '%'))
-                      OR LOWER(s.description) LIKE LOWER(CONCAT('%', :q, '%')))
+          AND (:q IS NULL OR LOWER(a.name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!'
+                      OR LOWER(a.description) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!'
+                      OR LOWER(s.name) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!'
+                      OR LOWER(s.description) LIKE LOWER(CONCAT('%', :q, '%')) ESCAPE '!')
         """, nativeQuery = true)
     Page<Agent> searchIndexedAgents(
             @Param("skill") String skill,
             @Param("tag") String tag,
             @Param("capability") String capability,
             @Param("q") String q,
+            @Param("activeOnly") boolean activeOnly,
             Pageable pageable
     );
 

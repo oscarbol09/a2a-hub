@@ -126,6 +126,7 @@ class AgentDatabaseIntegrationTest {
                 "weather",
                 "streaming",
                 "IntegrationAgent",
+                false,
                 PageRequest.of(0, 10)
         );
         assertThat(searched.getContent()).isNotEmpty();
