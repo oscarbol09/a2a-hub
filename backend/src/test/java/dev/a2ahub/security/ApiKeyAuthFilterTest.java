@@ -279,4 +279,29 @@ class ApiKeyAuthFilterTest {
         verify(filterChain, never()).doFilter(request, response);
         assertThat(response.getStatus()).isEqualTo(401);
     }
+
+    @Test
+    @DisplayName("Unauthorized responses use RFC 7807 ProblemDetail")
+    void shouldReturnProblemDetailForMissingOrInvalidApiKeys() throws Exception {
+        securityProperties.setApiKey("configured-secret");
+        for (String key : new String[]{null, "incorrect-key"}) {
+            MockHttpServletRequest request = new MockHttpServletRequest("POST", "/api/v1/tasks");
+            if (key != null) {
+                request.addHeader("X-API-Key", key);
+            }
+            MockHttpServletResponse response = new MockHttpServletResponse();
+
+            filter.doFilterInternal(request, response, filterChain);
+
+            assertThat(response.getStatus()).isEqualTo(401);
+            assertThat(response.getContentType()).startsWith("application/problem+json");
+            com.fasterxml.jackson.databind.JsonNode problem =
+                    new com.fasterxml.jackson.databind.ObjectMapper().readTree(response.getContentAsString());
+            assertThat(problem.get("status").asInt()).isEqualTo(401);
+            assertThat(problem.get("title").asText()).isEqualTo("Unauthorized");
+            assertThat(problem.get("detail").asText()).isEqualTo("Invalid or missing API key");
+            assertThat(problem.has("message")).isFalse();
+        }
+        verifyNoInteractions(filterChain);
+    }
 }
