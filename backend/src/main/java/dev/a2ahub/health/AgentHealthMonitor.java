@@ -185,7 +185,9 @@ public class AgentHealthMonitor {
      */
     public HealthCheckResult executeProbe(AgentTarget target) {
         String host = extractHost(target.url());
-        CircuitBreaker cb = circuitBreakerRegistry.circuitBreaker(host);
+        // Scope failures to the agent identity, not a shared gateway hostname.
+        // Distinct agents may share an origin while having independent health.
+        CircuitBreaker cb = circuitBreakerRegistry.circuitBreaker(target.id().toString());
 
         if (!cb.tryAcquirePermission()) {
             log.warn("Health probe skipped for agent {} ({}): Circuit breaker OPEN for host {}",
@@ -207,6 +209,7 @@ public class AgentHealthMonitor {
             return new HealthCheckResult(target.id(), target.url(), "OFFLINE", 0, "Health probe interrupted waiting for permit");
         }
 
+        boolean outcomeRecorded = false;
         try {
             String probeUrl = target.url().endsWith("/")
                     ? target.url() + ".well-known/agent-card.json"
@@ -250,9 +253,18 @@ public class AgentHealthMonitor {
                 cb.onSuccess(duration, TimeUnit.MILLISECONDS);
             }
 
+            outcomeRecorded = true;
             return new HealthCheckResult(target.id(), target.url(), status, latencyMs, errorMessage);
         } finally {
-            probeSemaphore.release();
+            try {
+                // A fatal Error or unexpected runtime failure must not strand a
+                // HALF_OPEN trial permission or disable future health probes.
+                if (!outcomeRecorded) {
+                    cb.releasePermission();
+                }
+            } finally {
+                probeSemaphore.release();
+            }
         }
     }
 
