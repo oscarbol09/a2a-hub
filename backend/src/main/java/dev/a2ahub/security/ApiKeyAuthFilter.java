@@ -1,5 +1,6 @@
 package dev.a2ahub.security;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
@@ -8,6 +9,7 @@ import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.core.env.Environment;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
+import org.springframework.http.ProblemDetail;
 import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -24,6 +26,7 @@ import org.springframework.web.util.ServletRequestPathUtils;
 @Order(10)
 public class ApiKeyAuthFilter extends OncePerRequestFilter {
 
+    private static final ObjectMapper PROBLEM_MAPPER = new ObjectMapper();
     private static final String API_KEY_HEADER = "X-API-Key";
     private static final String AUTH_HEADER = "Authorization";
     private static final String BEARER_PREFIX = "Bearer ";
@@ -86,8 +89,11 @@ public class ApiKeyAuthFilter extends OncePerRequestFilter {
                 providedKey.getBytes(java.nio.charset.StandardCharsets.UTF_8),
                 configuredKey.getBytes(java.nio.charset.StandardCharsets.UTF_8))) {
             response.setStatus(HttpStatus.UNAUTHORIZED.value());
-            response.setContentType(MediaType.APPLICATION_JSON_VALUE);
-            response.getWriter().write("{\"error\":\"Unauthorized\",\"message\":\"Invalid or missing API key\"}");
+            response.setContentType(MediaType.APPLICATION_PROBLEM_JSON_VALUE);
+            ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+                    HttpStatus.UNAUTHORIZED, "Invalid or missing API key");
+            problem.setTitle("Unauthorized");
+            PROBLEM_MAPPER.writeValue(response.getWriter(), problem);
             return;
         }
 
