@@ -167,9 +167,9 @@ class RateLimitFilterTest {
         filter.doFilterInternal(req1, res1, filterChain);
         assertThat(res1.getStatus()).isEqualTo(HttpStatus.OK.value());
 
-        // Second request with same client IP in X-Forwarded-For should be blocked
+        // The same nearest untrusted hop should be blocked despite changing earlier entries
         MockHttpServletRequest req2 = new MockHttpServletRequest("POST", "/api/v1/tasks");
-        req2.addHeader("X-Forwarded-For", "203.0.113.195, 70.41.3.18");
+        req2.addHeader("X-Forwarded-For", "198.51.100.42, 70.41.3.18, 150.172.238.178");
         req2.setRemoteAddr("10.0.0.2"); // Different load balancer IP
         MockHttpServletResponse res2 = new MockHttpServletResponse();
         filter.doFilterInternal(req2, res2, filterChain);
@@ -353,5 +353,47 @@ class RateLimitFilterTest {
         MockHttpServletResponse res3 = new MockHttpServletResponse();
         filter.doFilterInternal(req3, res3, filterChain);
         assertThat(res3.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    }
+
+    @Test
+    @DisplayName("Forged leading XFF addresses do not evade rate-limit buckets")
+    void shouldSelectNearestUntrustedForwardedIp() throws ServletException, IOException {
+        SecurityProperties props = new SecurityProperties();
+        props.getRateLimit().setTrustedProxies(List.of("172.30.240.10"));
+        RateLimitFilter filter = new RateLimitFilter(1, 60, 10_000, objectMapper, props);
+
+        MockHttpServletRequest first = new MockHttpServletRequest("POST", "/api/v1/tasks");
+        first.setRemoteAddr("172.30.240.10");
+        first.addHeader("X-Forwarded-For", "1.1.1.1, 203.0.113.15");
+        assertThat(filter.extractClientIp(first)).isEqualTo("203.0.113.15");
+        MockHttpServletResponse firstResponse = new MockHttpServletResponse();
+        filter.doFilterInternal(first, firstResponse, filterChain);
+        assertThat(firstResponse.getStatus()).isEqualTo(HttpStatus.OK.value());
+
+        MockHttpServletRequest second = new MockHttpServletRequest("POST", "/api/v1/tasks");
+        second.setRemoteAddr("172.30.240.10");
+        second.addHeader("X-Forwarded-For", "8.8.8.8, 203.0.113.15");
+        assertThat(filter.extractClientIp(second)).isEqualTo("203.0.113.15");
+        MockHttpServletResponse secondResponse = new MockHttpServletResponse();
+        filter.doFilterInternal(second, secondResponse, filterChain);
+        assertThat(secondResponse.getStatus()).isEqualTo(HttpStatus.TOO_MANY_REQUESTS.value());
+    }
+
+    @Test
+    @DisplayName("Malformed forwarded hops and untrusted peers fail closed")
+    void shouldNotTrustInvalidProxyChains() {
+        SecurityProperties props = new SecurityProperties();
+        props.getRateLimit().setTrustedProxies(List.of("172.30.240.10"));
+        RateLimitFilter filter = new RateLimitFilter(1, 60, 10_000, objectMapper, props);
+
+        MockHttpServletRequest malformed = new MockHttpServletRequest("GET", "/api/v1/agents");
+        malformed.setRemoteAddr("172.30.240.10");
+        malformed.addHeader("X-Forwarded-For", "203.0.113.5, not-an-ip");
+        assertThat(filter.extractClientIp(malformed)).isEqualTo("172.30.240.10");
+
+        MockHttpServletRequest untrusted = new MockHttpServletRequest("GET", "/api/v1/agents");
+        untrusted.setRemoteAddr("172.30.240.11");
+        untrusted.addHeader("X-Forwarded-For", "203.0.113.5");
+        assertThat(filter.extractClientIp(untrusted)).isEqualTo("172.30.240.11");
     }
 }
