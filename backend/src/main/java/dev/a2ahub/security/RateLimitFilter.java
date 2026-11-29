@@ -162,11 +162,19 @@ public class RateLimitFilter extends OncePerRequestFilter {
 
         String xForwardedFor = request.getHeader("X-Forwarded-For");
         if (xForwardedFor != null && !xForwardedFor.isBlank()) {
-            int commaIdx = xForwardedFor.indexOf(',');
-            String clientIp = (commaIdx != -1) ? xForwardedFor.substring(0, commaIdx).trim() : xForwardedFor.trim();
-            if (isValidIp(clientIp)) {
-                return clientIp;
+            // Inspect XFF right-to-left. Leading entries can be forged by the
+            // client; Nginx appends its direct peer address at the right.
+            String[] hops = xForwardedFor.split(",", -1);
+            for (int i = hops.length - 1; i >= 0; i--) {
+                String hop = hops[i].trim();
+                if (!isValidIp(hop)) {
+                    return cleanRemoteAddr;
+                }
+                if (!isTrustedProxy(hop)) {
+                    return hop;
+                }
             }
+            return hops[0].trim();
         }
 
         return cleanRemoteAddr;
