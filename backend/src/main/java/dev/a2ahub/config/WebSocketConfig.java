@@ -55,7 +55,8 @@ public class WebSocketConfig implements WebSocketMessageBrokerConfigurer {
                 StompHeaderAccessor accessor = MessageHeaderAccessor.getAccessor(message, StompHeaderAccessor.class);
                 if (accessor != null && StompCommand.CONNECT.equals(accessor.getCommand())) {
                     String configuredApiKey = securityProperties.getApiKey();
-                    if (configuredApiKey != null && !configuredApiKey.isBlank()) {
+                    if (securityProperties.isRequireAuthForReads()
+                            && configuredApiKey != null && !configuredApiKey.isBlank()) {
                         String apiKey = accessor.getFirstNativeHeader("X-API-Key");
                         if (apiKey == null || apiKey.isBlank()) {
                             String authHeader = accessor.getFirstNativeHeader("Authorization");
