@@ -14,6 +14,7 @@ import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.Pageable;
 import org.springframework.web.client.RestClient;
@@ -136,6 +137,80 @@ class AgentRegistryServiceTest {
         verify(embeddingService).generateAgentEmbedding(card);
         verify(agentRepository).updateEmbedding(agentId, "[0.1,0.2]");
         verify(eventPublisher).publishAgentRegistered(savedAgent);
+    }
+
+    @Test
+    void shouldRegisterAgentUnderNormalizedUrl() {
+        String url = "HTTP://Weather.Example.COM:8081/";
+        String normalized = "http://weather.example.com:8081";
+        AgentCard card = new AgentCard("Weather Agent", "Weather bot", normalized, "1.0.0", List.of(), Map.of(), List.of());
+        stubAgentCardFetch(card);
+        when(agentRepository.save(any(Agent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Agent result = agentRegistryService.register(url);
+
+        assertThat(result.getUrl()).isEqualTo(normalized);
+        verify(agentRepository).existsByUrl(normalized);
+        verify(ssrfValidator).validateSafeRemoteUrl(normalized);
+        verify(requestHeadersUriSpec).uri(URI.create(normalized + "/.well-known/agent-card.json"));
+    }
+
+    @Test
+    void shouldRejectSameEndpointWrittenDifferently() {
+        when(agentRepository.existsByUrl("https://agent.example.com")).thenReturn(true);
+
+        for (String url : List.of("https://agent.example.com/", "HTTPS://AGENT.example.com", " https://agent.example.com// ")) {
+            assertThatThrownBy(() -> agentRegistryService.register(url))
+                    .isInstanceOf(IllegalArgumentException.class)
+                    .hasMessageContaining("already registered");
+        }
+        verify(agentRepository, never()).save(any());
+    }
+
+    @Test
+    void shouldKeepPathCaseAndQueryWhenNormalizing() {
+        String normalized = "https://gateway.example.com/Agents/Weather?v=A";
+        AgentCard card = new AgentCard("Weather Agent", "Weather bot", normalized, "1.0.0", List.of(), Map.of(), List.of());
+        stubAgentCardFetch(card);
+        when(agentRepository.save(any(Agent.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+        Agent result = agentRegistryService.register("https://Gateway.Example.com/Agents/Weather/?v=A");
+
+        assertThat(result.getUrl()).isEqualTo(normalized);
+    }
+
+    @Test
+    void shouldReturnConflictWhenConcurrentRegistrationWinsTheUniqueUrl() {
+        String url = "https://agent.example.com";
+        AgentCard card = new AgentCard("Agent", "Example", url, "1.0.0", List.of(), Map.of(), List.of());
+        stubAgentCardFetch(card);
+        when(agentRepository.existsByUrl(url)).thenReturn(false, true);
+        when(agentRepository.save(any(Agent.class)))
+                .thenThrow(new DataIntegrityViolationException("duplicate key value violates unique constraint \"agents_url_key\""));
+
+        assertThatThrownBy(() -> agentRegistryService.register(url))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("already registered");
+        verify(eventPublisher, never()).publishAgentRegistered(any());
+    }
+
+    @Test
+    void shouldRethrowIntegrityViolationNotCausedByDuplicateUrl() {
+        String url = "https://agent.example.com";
+        AgentCard card = new AgentCard("Agent", "Example", url, "1.0.0", List.of(), Map.of(), List.of());
+        stubAgentCardFetch(card);
+        DataIntegrityViolationException failure = new DataIntegrityViolationException("value too long");
+        when(agentRepository.save(any(Agent.class))).thenThrow(failure);
+
+        assertThatThrownBy(() -> agentRegistryService.register(url)).isSameAs(failure);
+    }
+
+    @SuppressWarnings("unchecked")
+    private void stubAgentCardFetch(AgentCard card) {
+        when(restClient.get()).thenReturn(requestHeadersUriSpec);
+        when(requestHeadersUriSpec.uri(any(URI.class))).thenReturn(requestHeadersUriSpec);
+        when(requestHeadersUriSpec.retrieve()).thenReturn(responseSpec);
+        when(responseSpec.body(AgentCard.class)).thenReturn(card);
     }
 
     @Test
