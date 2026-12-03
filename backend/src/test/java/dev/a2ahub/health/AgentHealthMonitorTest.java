@@ -25,6 +25,7 @@ import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.eq;
@@ -217,8 +218,8 @@ class AgentHealthMonitorTest {
             assertThat(r.status()).isEqualTo("OFFLINE");
         }
 
-        // Verify circuit breaker state for host "flaky.agent.io" is OPEN
-        CircuitBreaker cb = healthMonitor.getCircuitBreakerRegistry().circuitBreaker("flaky.agent.io");
+        // Verify breaker state for this agent identity is OPEN
+        CircuitBreaker cb = healthMonitor.getCircuitBreakerRegistry().circuitBreaker(agentId.toString());
         assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.OPEN);
 
         // Call 4: should fast-fail without executing network I/O
@@ -258,8 +259,66 @@ class AgentHealthMonitorTest {
             assertThat(r.status()).isEqualTo("DEGRADED");
         }
 
-        CircuitBreaker cb = healthMonitor.getCircuitBreakerRegistry().circuitBreaker("degraded.agent.io");
+        CircuitBreaker cb = healthMonitor.getCircuitBreakerRegistry().circuitBreaker(agentId.toString());
         assertThat(cb.getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+    }
+
+
+    @Test
+    @DisplayName("An offline agent cannot trip the breaker for another agent on the same hostname")
+    @SuppressWarnings("unchecked")
+    void shouldKeepCircuitBreakersIndependentPerAgent() {
+        UUID failingId = UUID.randomUUID();
+        AgentHealthMonitor.AgentTarget failing =
+                new AgentHealthMonitor.AgentTarget(failingId, "Failing", "https://shared.agent.io:8081");
+        UUID healthyId = UUID.randomUUID();
+        AgentHealthMonitor.AgentTarget healthy =
+                new AgentHealthMonitor.AgentTarget(healthyId, "Healthy", "https://shared.agent.io:8082");
+
+        when(probeClient.get()).thenReturn(requestHeadersUriSpec);
+        when(requestHeadersUriSpec.uri(any(URI.class))).thenReturn(requestHeadersUriSpec);
+        when(requestHeadersUriSpec.retrieve())
+                .thenThrow(new RuntimeException("Connection refused"))
+                .thenThrow(new RuntimeException("Connection refused"))
+                .thenThrow(new RuntimeException("Connection refused"))
+                .thenReturn(responseSpec);
+        when(responseSpec.body(AgentCard.class)).thenReturn(
+                new AgentCard("Healthy", null, healthy.url(), "1.0", List.of(), Map.of(), List.of()));
+
+        for (int i = 0; i < 3; i++) {
+            assertThat(healthMonitor.executeProbe(failing).status()).isEqualTo("OFFLINE");
+        }
+        assertThat(healthMonitor.getCircuitBreakerRegistry()
+                .circuitBreaker(failingId.toString()).getState()).isEqualTo(CircuitBreaker.State.OPEN);
+
+        assertThat(healthMonitor.executeProbe(healthy).status()).isEqualTo("HEALTHY");
+        assertThat(healthMonitor.getCircuitBreakerRegistry()
+                .circuitBreaker(healthyId.toString()).getState()).isEqualTo(CircuitBreaker.State.CLOSED);
+        verify(probeClient, times(4)).get();
+    }
+
+    @Test
+    @DisplayName("A fatal probe failure releases the HALF_OPEN trial permission")
+    @SuppressWarnings("unchecked")
+    void shouldReleaseHalfOpenPermissionAfterFatalError() {
+        UUID agentId = UUID.randomUUID();
+        AgentHealthMonitor.AgentTarget target =
+                new AgentHealthMonitor.AgentTarget(agentId, "Fatal", "https://fatal.agent.io");
+        CircuitBreaker breaker = healthMonitor.getCircuitBreakerRegistry()
+                .circuitBreaker(agentId.toString());
+        breaker.transitionToHalfOpenState();
+
+        when(probeClient.get()).thenThrow(new AssertionError("synthetic fatal error"));
+
+        // Default HALF_OPEN has ten permitted calls. More than ten consecutive
+        // fatal failures must still reach the probe rather than exhaust permits.
+        for (int i = 0; i < 12; i++) {
+            assertThatThrownBy(() -> healthMonitor.executeProbe(target))
+                    .isInstanceOf(AssertionError.class)
+                    .hasMessageContaining("synthetic fatal error");
+        }
+        assertThat(healthMonitor.getProbeSemaphore().availablePermits()).isPositive();
+        verify(probeClient, times(12)).get();
     }
 
     @Test
