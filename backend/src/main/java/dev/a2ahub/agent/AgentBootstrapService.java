@@ -65,7 +65,7 @@ public class AgentBootstrapService {
 
     private void attemptRegister(String url) {
         try {
-            if (agentRepository.existsByUrl(url)) {
+            if (agentRepository.existsByUrl(AgentRegistryService.normalizeUrl(url))) {
                 pendingUrls.remove(url);
                 return;
             }

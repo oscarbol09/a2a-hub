@@ -56,6 +56,18 @@ class AgentBootstrapServiceTest {
     }
 
     @Test
+    void shouldTreatSeedWithTrailingSlashAsAlreadyRegistered() {
+        AgentBootstrapService bootstrapService = new AgentBootstrapService(registryService, agentRepository, "http://weather-agent:8081/");
+
+        when(agentRepository.existsByUrl("http://weather-agent:8081")).thenReturn(true);
+
+        bootstrapService.onStartup();
+
+        verify(registryService, never()).register(any());
+        assertThat(bootstrapService.getPendingUrls()).isEmpty();
+    }
+
+    @Test
     @DisplayName("Should handle empty seed configuration gracefully")
     void shouldHandleEmptyConfiguration() {
         AgentBootstrapService bootstrapService = new AgentBootstrapService(registryService, agentRepository, "");

@@ -7,6 +7,7 @@ import dev.a2ahub.task.TaskState;
 import dev.a2ahub.vector.EmbeddingService;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
@@ -49,7 +50,8 @@ public class AgentRegistryService {
         this.applicationContext = applicationContext;
     }
 
-    public Agent register(String agentUrl) {
+    public Agent register(String requestedUrl) {
+        String agentUrl = normalizeUrl(requestedUrl);
         if (agentRepository.existsByUrl(agentUrl)) {
             throw new IllegalArgumentException("Agent with URL " + agentUrl + " is already registered.");
         }
@@ -82,13 +84,68 @@ public class AgentRegistryService {
         String embeddingVector = embeddingService.generateAgentEmbedding(card);
 
         // Atomically persist agent, skills, and embedding in a short DB transaction
-        Agent savedAgent = applicationContext.getBean(AgentRegistryService.class)
-            .persistRegisteredAgent(agentUrl, card, embeddingVector);
+        Agent savedAgent;
+        try {
+            savedAgent = applicationContext.getBean(AgentRegistryService.class)
+                .persistRegisteredAgent(agentUrl, card, embeddingVector);
+        } catch (DataIntegrityViolationException e) {
+            // Another request registered the same URL after our existsByUrl check.
+            if (agentRepository.existsByUrl(agentUrl)) {
+                throw new IllegalStateException("Agent with URL " + agentUrl + " is already registered.");
+            }
+            throw e;
+        }
 
         // Broadcast registration event via WebSocket after successful commit
         eventPublisher.publishAgentRegistered(savedAgent);
 
         return savedAgent;
+    }
+
+    /**
+     * Lowercases scheme and host and drops trailing slashes from the path, so that
+     * {@code http://x:8081}, {@code http://x:8081/} and {@code HTTP://X:8081} are one agent.
+     * Values that are not absolute URLs are returned trimmed and left to the SSRF check.
+     */
+    static String normalizeUrl(String url) {
+        if (url == null) {
+            return null;
+        }
+        String trimmed = url.trim();
+        URI uri;
+        try {
+            uri = URI.create(trimmed);
+        } catch (IllegalArgumentException e) {
+            return trimmed;
+        }
+        if (uri.getScheme() == null || uri.getRawAuthority() == null) {
+            return trimmed;
+        }
+        StringBuilder sb = new StringBuilder(uri.getScheme().toLowerCase(Locale.ROOT)).append("://");
+        if (uri.getHost() != null) {
+            if (uri.getRawUserInfo() != null) {
+                sb.append(uri.getRawUserInfo()).append('@');
+            }
+            sb.append(uri.getHost().toLowerCase(Locale.ROOT));
+            if (uri.getPort() != -1) {
+                sb.append(':').append(uri.getPort());
+            }
+        } else {
+            sb.append(uri.getRawAuthority());
+        }
+        String path = uri.getRawPath() == null ? "" : uri.getRawPath();
+        int end = path.length();
+        while (end > 0 && path.charAt(end - 1) == '/') {
+            end--;
+        }
+        sb.append(path, 0, end);
+        if (uri.getRawQuery() != null) {
+            sb.append('?').append(uri.getRawQuery());
+        }
+        if (uri.getRawFragment() != null) {
+            sb.append('#').append(uri.getRawFragment());
+        }
+        return sb.toString();
     }
 
     @Transactional
