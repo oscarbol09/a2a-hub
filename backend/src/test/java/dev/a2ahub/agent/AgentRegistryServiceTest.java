@@ -89,6 +89,86 @@ class AgentRegistryServiceTest {
     }
 
     @Test
+    void refreshesChangedSkillsAndEmbeddingWithoutRepointingTheAgent() {
+        Agent agent = registeredAgent();
+        var skill = new AgentCard.Skill("search", "Search", "Find docs", List.of("docs"));
+        AgentCard card = new AgentCard("Docs", "Changed", "https://other.example", "2",
+                List.of(skill), Map.of(), List.of());
+        when(embeddingService.generateAgentEmbedding(card)).thenReturn("[0.1]");
+        when(agentRepository.findByIdForUpdate(agent.getId())).thenReturn(Optional.of(agent));
+
+        agentRegistryService.refreshCard(agent, card);
+
+        assertThat(agent.getAgentCard()).isEqualTo(card);
+        assertThat(agent.getUrl()).isEqualTo("https://registered.example");
+        assertThat(agent.getName()).isEqualTo("Docs");
+        assertThat(agent.getVersion()).isEqualTo("2");
+        assertThat(agent.getDescription()).isEqualTo("Changed");
+        var order = inOrder(embeddingService, agentRepository, agentSkillRepository);
+        order.verify(embeddingService).generateAgentEmbedding(card);
+        order.verify(agentRepository).findByIdForUpdate(agent.getId());
+        order.verify(agentSkillRepository).deleteByAgentId(agent.getId());
+        order.verify(agentSkillRepository).flush();
+        order.verify(agentSkillRepository).saveAll(savedSkills.capture());
+        assertThat(savedSkills.getValue()).extracting(AgentSkillEntity::getSkillId).containsExactly("search");
+        order.verify(agentRepository).updateEmbedding(agent.getId(), "[0.1]");
+    }
+
+    @Test
+    void skipsUnchangedCardsAndDiscardsAnUpdateIfTheRegistrationChanged() {
+        Agent observed = registeredAgent();
+        agentRegistryService.refreshCard(observed, observed.getAgentCard());
+        verifyNoInteractions(embeddingService, agentSkillRepository, agentRepository);
+
+        Agent newer = registeredAgent();
+        newer.setId(observed.getId());
+        newer.setLockVersion(3L);
+        var change = new AgentCard("Changed", null, null, "2", List.of(), Map.of(), List.of());
+        when(embeddingService.generateAgentEmbedding(change)).thenReturn("[0.2]");
+        when(agentRepository.findByIdForUpdate(observed.getId())).thenReturn(Optional.of(newer));
+        agentRegistryService.refreshCard(observed, change);
+        assertThat(newer.getName()).isEqualTo("Original");
+        verifyNoInteractions(agentSkillRepository);
+        verify(agentRepository, never()).updateEmbedding(any(), any());
+    }
+
+    @Test
+    void refreshClearsRemovedSkillsEvenWhenTheVersionDidNotChange() {
+        Agent agent = registeredAgent();
+        var card = new AgentCard("Original", "Revised", null, "1", List.of(), Map.of(), List.of());
+        when(embeddingService.generateAgentEmbedding(card)).thenReturn("[0.3]");
+        when(agentRepository.findByIdForUpdate(agent.getId())).thenReturn(Optional.of(agent));
+
+        agentRegistryService.refreshCard(agent, card);
+
+        assertThat(agent.getDescription()).isEqualTo("Revised");
+        verify(agentSkillRepository).deleteByAgentId(agent.getId());
+        verify(agentSkillRepository, never()).saveAll(anyList());
+        verify(agentRepository).updateEmbedding(agent.getId(), "[0.3]");
+    }
+
+    @Test
+    void missingEmbeddingLeavesTheOriginalCardAndSkillsForTheNextProbe() {
+        Agent agent = registeredAgent();
+        var card = new AgentCard("Changed", null, null, "2", List.of(), Map.of(), List.of());
+
+        assertThatThrownBy(() -> agentRegistryService.refreshCard(agent, card))
+                .isInstanceOf(IllegalStateException.class);
+
+        assertThat(agent.getAgentCard().name()).isEqualTo("Original");
+        verifyNoInteractions(agentRepository, agentSkillRepository);
+    }
+
+    private Agent registeredAgent() {
+        Agent agent = new Agent();
+        agent.setName("Original");
+        agent.setUrl("https://registered.example");
+        agent.setLockVersion(2L);
+        agent.setAgentCard(new AgentCard("Original", null, null, "1", List.of(), Map.of(), List.of()));
+        return agent;
+    }
+
+    @Test
     @DisplayName("Should reject registration if agent URL is already registered")
     void shouldRejectDuplicateAgentUrl() {
         String url = "https://agent.example.com";

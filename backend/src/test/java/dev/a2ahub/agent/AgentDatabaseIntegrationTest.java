@@ -95,6 +95,8 @@ class AgentDatabaseIntegrationTest {
 
         Agent savedAgent = agentRepository.saveAndFlush(agent);
         assertThat(savedAgent.getId()).isNotNull();
+        assertThat(agentRepository.findProbeTargets()).contains(
+                new AgentRepository.ProbeTarget(savedAgent.getId(), "IntegrationAgent", "https://integration.agent.io"));
 
         AgentSkillEntity skillEntity = new AgentSkillEntity();
         skillEntity.setAgent(savedAgent);

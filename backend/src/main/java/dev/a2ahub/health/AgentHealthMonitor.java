@@ -3,6 +3,7 @@ package dev.a2ahub.health;
 import dev.a2ahub.agent.Agent;
 import dev.a2ahub.agent.AgentCard;
 import dev.a2ahub.agent.AgentRepository;
+import dev.a2ahub.agent.AgentRegistryService;
 import dev.a2ahub.security.SsrfValidator;
 import io.github.resilience4j.circuitbreaker.CircuitBreaker;
 import io.github.resilience4j.circuitbreaker.CircuitBreakerConfig;
@@ -45,6 +46,7 @@ public class AgentHealthMonitor {
     private static final int PRUNE_BATCH_SIZE = 5000;
 
     private final AgentRepository agentRepository;
+    private final AgentRegistryService registryService;
     private final HealthCheckRepository healthCheckRepository;
     private final AgentHealthPersistenceService persistenceService;
     private final SsrfValidator ssrfValidator;
@@ -57,17 +59,19 @@ public class AgentHealthMonitor {
 
     @Autowired
     public AgentHealthMonitor(AgentRepository agentRepository,
+                              AgentRegistryService registryService,
                               HealthCheckRepository healthCheckRepository,
                               AgentHealthPersistenceService persistenceService,
                               SsrfValidator ssrfValidator,
                               RestClient.Builder restClientBuilder,
                               HealthProperties healthProperties,
                               @Qualifier("healthProbeTaskExecutor") AsyncTaskExecutor healthProbeTaskExecutor) {
-        this(agentRepository, healthCheckRepository, persistenceService, ssrfValidator, restClientBuilder,
+        this(agentRepository, registryService, healthCheckRepository, persistenceService, ssrfValidator, restClientBuilder,
                 healthProperties, healthProbeTaskExecutor, createDefaultCircuitBreakerRegistry());
     }
 
     public AgentHealthMonitor(AgentRepository agentRepository,
+                              AgentRegistryService registryService,
                               HealthCheckRepository healthCheckRepository,
                               AgentHealthPersistenceService persistenceService,
                               SsrfValidator ssrfValidator,
@@ -76,6 +80,7 @@ public class AgentHealthMonitor {
                               @Qualifier("healthProbeTaskExecutor") AsyncTaskExecutor healthProbeTaskExecutor,
                               CircuitBreakerRegistry circuitBreakerRegistry) {
         this.agentRepository = agentRepository;
+        this.registryService = registryService;
         this.healthCheckRepository = healthCheckRepository;
         this.persistenceService = persistenceService;
         this.ssrfValidator = ssrfValidator;
@@ -118,8 +123,8 @@ public class AgentHealthMonitor {
         }
 
         try {
-            List<AgentTarget> targets = agentRepository.findAll().stream()
-                    .map(agent -> new AgentTarget(agent.getId(), agent.getName(), agent.getUrl()))
+            List<AgentTarget> targets = agentRepository.findProbeTargets().stream()
+                    .map(agent -> new AgentTarget(agent.id(), agent.name(), agent.url()))
                     .toList();
 
             if (targets.isEmpty()) {
@@ -130,17 +135,11 @@ public class AgentHealthMonitor {
 
             List<CompletableFuture<Void>> futures = targets.stream()
                     .map(target -> CompletableFuture.supplyAsync(
-                            () -> executeProbe(target),
+                            () -> probe(target),
                             healthProbeTaskExecutor
                     ).thenAccept(result -> {
                         try {
-                            persistenceService.recordProbeResult(
-                                    result.agentId(),
-                                    result.probedUrl(),
-                                    result.status(),
-                                    result.latencyMs() != null ? result.latencyMs() : 0,
-                                    result.error()
-                            );
+                            persist(result);
                         } catch (Exception e) {
                             log.warn("Failed to persist probe result for agent {} ({}): {}", target.name(), target.id(), e.getMessage());
                         }
@@ -168,15 +167,25 @@ public class AgentHealthMonitor {
      * Executes health probe for a single agent (synchronous entry point).
      */
     public HealthCheckResult checkAgent(Agent agent) {
-        HealthCheckResult result = executeProbe(new AgentTarget(agent.getId(), agent.getName(), agent.getUrl()));
-        persistenceService.recordProbeResult(
-                agent.getId(),
-                agent.getUrl(),
-                result.status(),
-                result.latencyMs() != null ? result.latencyMs() : 0,
-                result.error()
-        );
-        return result;
+        Probe probe = probe(new AgentTarget(agent.getId(), agent.getName(), agent.getUrl()));
+        persist(probe);
+        return probe.result();
+    }
+
+    private record Probe(HealthCheckResult result, AgentCard card) {}
+
+    private void persist(Probe probe) {
+        HealthCheckResult result = probe.result();
+        Agent observed = persistenceService.recordProbeResult(result.agentId(), result.probedUrl(),
+                result.status(), result.latencyMs() == null ? 0 : result.latencyMs(), result.error());
+        if (observed != null && probe.card() != null) {
+            try {
+                registryService.refreshCard(observed, probe.card());
+            } catch (RuntimeException failure) {
+                log.warn("Agent card refresh failed for {}. Will retry on the next probe ({})",
+                        result.agentId(), failure.getClass().getSimpleName());
+            }
+        }
     }
 
     /**
@@ -184,19 +193,23 @@ public class AgentHealthMonitor {
      * Enforces bounded concurrency via probeSemaphore and circuit-breaking per agent host.
      */
     public HealthCheckResult executeProbe(AgentTarget target) {
+        return probe(target).result();
+    }
+
+    private Probe probe(AgentTarget target) {
         String host = extractHost(target.url());
         CircuitBreaker cb = circuitBreakerRegistry.circuitBreaker(host);
 
         if (!cb.tryAcquirePermission()) {
             log.warn("Health probe skipped for agent {} ({}): Circuit breaker OPEN for host {}",
                     target.name(), target.id(), host);
-            return new HealthCheckResult(
+            return new Probe(new HealthCheckResult(
                     target.id(),
                     target.url(),
                     "OFFLINE",
                     null,
                     "Circuit breaker OPEN: agent host " + host + " is repeatedly failing, backing off"
-            );
+            ), null);
         }
 
         try {
@@ -204,7 +217,8 @@ public class AgentHealthMonitor {
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
             cb.releasePermission();
-            return new HealthCheckResult(target.id(), target.url(), "OFFLINE", 0, "Health probe interrupted waiting for permit");
+            return new Probe(new HealthCheckResult(target.id(), target.url(), "OFFLINE", 0,
+                    "Health probe interrupted waiting for permit"), null);
         }
 
         try {
@@ -217,6 +231,7 @@ public class AgentHealthMonitor {
             String errorMessage = null;
             int latencyMs;
             Throwable failureCause = null;
+            AgentCard discovered = null;
 
             try {
                 ssrfValidator.validateSafeRemoteUrl(target.url());
@@ -228,7 +243,8 @@ public class AgentHealthMonitor {
 
                 latencyMs = (int) (System.currentTimeMillis() - startTime);
 
-                if (card != null && card.name() != null) {
+                if (card != null && card.name() != null && !card.name().isBlank()) {
+                    discovered = card;
                     status = latencyMs > DEGRADED_LATENCY_THRESHOLD_MS ? "DEGRADED" : "HEALTHY";
                 } else {
                     status = "DEGRADED";
@@ -250,7 +266,7 @@ public class AgentHealthMonitor {
                 cb.onSuccess(duration, TimeUnit.MILLISECONDS);
             }
 
-            return new HealthCheckResult(target.id(), target.url(), status, latencyMs, errorMessage);
+            return new Probe(new HealthCheckResult(target.id(), target.url(), status, latencyMs, errorMessage), discovered);
         } finally {
             probeSemaphore.release();
         }

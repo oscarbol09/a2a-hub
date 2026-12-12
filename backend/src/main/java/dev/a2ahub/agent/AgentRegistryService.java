@@ -11,12 +11,14 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -151,20 +153,65 @@ public class AgentRegistryService {
     @Transactional
     public Agent persistRegisteredAgent(String agentUrl, AgentCard card, String embeddingVector) {
         Agent agent = new Agent();
-        agent.setName(card.name());
-        agent.setDescription(card.description());
+        applyCard(agent, card);
         agent.setUrl(agentUrl);
-        agent.setVersion(card.version());
-        agent.setAgentCard(card);
         agent.setStatus("HEALTHY");
 
         Agent savedAgent = agentRepository.save(agent);
 
-        // Sync individual skills into relational table for fast index querying
+        saveSkills(savedAgent, card);
+
+        if (embeddingVector != null) {
+            try {
+                agentRepository.updateEmbedding(savedAgent.getId(), embeddingVector);
+            } catch (Exception e) {
+                log.warn("Failed to update vector embedding for agent {}: {}", savedAgent.getId(), e.getMessage());
+            }
+        }
+
+        return savedAgent;
+    }
+
+    @Transactional(propagation = Propagation.NEVER)
+    public void refreshCard(Agent observed, AgentCard card) {
+        if (card == null || card.name() == null || card.name().isBlank()
+                || card.equals(observed.getAgentCard())) {
+            return;
+        }
+        String vector = embeddingService.generateAgentEmbedding(card);
+        if (vector == null) {
+            throw new IllegalStateException("Agent embedding unavailable");
+        }
+        applicationContext.getBean(AgentRegistryService.class)
+                .persistCardRefresh(observed.getId(), observed.getUrl(), observed.getLockVersion(), card, vector);
+    }
+
+    @Transactional
+    public void persistCardRefresh(UUID id, String url, Long version, AgentCard card, String vector) {
+        Agent agent = agentRepository.findByIdForUpdate(id).orElse(null);
+        if (agent == null || !Objects.equals(url, agent.getUrl())
+                || !Objects.equals(version, agent.getLockVersion())) {
+            return;
+        }
+        applyCard(agent, card);
+        agentSkillRepository.deleteByAgentId(id);
+        agentSkillRepository.flush();
+        saveSkills(agent, card);
+        agentRepository.updateEmbedding(id, vector);
+    }
+
+    private void applyCard(Agent agent, AgentCard card) {
+        agent.setName(card.name());
+        agent.setDescription(card.description());
+        agent.setVersion(card.version());
+        agent.setAgentCard(card);
+    }
+
+    private void saveSkills(Agent agent, AgentCard card) {
         if (card.skills() != null && !card.skills().isEmpty()) {
             List<AgentSkillEntity> skillEntities = card.skills().stream().map(s -> {
                 AgentSkillEntity entity = new AgentSkillEntity();
-                entity.setAgent(savedAgent);
+                entity.setAgent(agent);
                 boolean hasName = s.name() != null && !s.name().isBlank();
                 String skillId = s.id();
                 if (skillId == null || skillId.isBlank()) {
@@ -180,16 +227,6 @@ public class AgentRegistryService {
             }).toList();
             agentSkillRepository.saveAll(skillEntities);
         }
-
-        if (embeddingVector != null) {
-            try {
-                agentRepository.updateEmbedding(savedAgent.getId(), embeddingVector);
-            } catch (Exception e) {
-                log.warn("Failed to update vector embedding for agent {}: {}", savedAgent.getId(), e.getMessage());
-            }
-        }
-
-        return savedAgent;
     }
 
     public List<Agent> findAll(int page, int size) {
