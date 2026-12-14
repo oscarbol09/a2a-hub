@@ -17,6 +17,16 @@ class AgentCardTest {
     private final ObjectMapper objectMapper = new ObjectMapper();
 
     @ParameterizedTest
+    @ValueSource(strings = {"{}", "{\"tags\":null}", "{\"tags\":[]}"})
+    void treatsMissingNullAndEmptyTagsAsTheSameCard(String skill) throws Exception {
+        AgentCard remote = objectMapper.readValue("{\"skills\":[" + skill + "]}", AgentCard.class);
+        var stored = new AgentCard(null, null, null, null,
+                List.of(new AgentCard.Skill(null, null, null, List.of())), null, null);
+
+        assertThat(remote).isEqualTo(stored);
+    }
+
+    @ParameterizedTest
     @ValueSource(strings = {"https://agent.example/api/tasks", "http://agent.example:8082/tasks",
             "HTTPS://agent.example/tasks", "https://[", "file:///etc/passwd",
             "//agent.example/tasks", " \t//agent.example/tasks \t", "/api/tasks", " \t/api/tasks \t"})

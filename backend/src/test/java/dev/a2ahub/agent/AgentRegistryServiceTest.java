@@ -10,6 +10,8 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.api.parallel.ResourceLock;
 import org.junit.jupiter.api.parallel.Resources;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.MethodSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Captor;
 import org.mockito.Mock;
@@ -20,11 +22,13 @@ import org.springframework.data.domain.Pageable;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -128,6 +132,104 @@ class AgentRegistryServiceTest {
         when(agentRepository.findByIdForUpdate(observed.getId())).thenReturn(Optional.of(newer));
         agentRegistryService.refreshCard(observed, change);
         assertThat(newer.getName()).isEqualTo("Original");
+        verifyNoInteractions(agentSkillRepository);
+        verify(agentRepository, never()).updateEmbedding(any(), any());
+    }
+
+    @Test
+    void skipsEmbeddingWhenOnlyTheRepresentationOfEmptyTagsChanges() {
+        Agent agent = registeredAgent();
+        var skill = new AgentCard.Skill("search", "Search", null, List.of());
+        agent.setAgentCard(new AgentCard("Original", null, null, "1", List.of(skill), null, null));
+        var remote = new AgentCard("Original", null, null, "1",
+                List.of(new AgentCard.Skill("search", "Search", null, null)), null, null);
+
+        agentRegistryService.refreshCard(agent, remote);
+
+        verifyNoInteractions(embeddingService, agentRepository, agentSkillRepository);
+    }
+
+    static Stream<AgentCard> malformedCards() {
+        var search = new AgentCard.Skill("doc_search", "Search", null, List.of());
+        return Stream.of(
+                Arrays.asList(search, null),
+                List.of(search, new AgentCard.Skill("doc_search", "Other", null, null)),
+                List.of(search, new AgentCard.Skill(" ", "Doc Search", null, null))
+        ).map(skills -> new AgentCard("Changed", null, null, "2", skills, null, null));
+    }
+
+    @ParameterizedTest
+    @MethodSource("malformedCards")
+    void rejectsMalformedRegistrationBeforeEmbeddingOrSaving(AgentCard card) {
+        stubAgentCardFetch(card);
+
+        assertThatThrownBy(() -> agentRegistryService.register("https://registered.example"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Invalid Agent Card");
+
+        verify(agentRepository, never()).save(any());
+        verifyNoInteractions(embeddingService, agentSkillRepository, eventPublisher);
+    }
+
+    @ParameterizedTest
+    @MethodSource("malformedCards")
+    void rejectsMalformedSkillsAtTheRegistrationTransactionBoundary(AgentCard card) {
+        assertThatThrownBy(() -> agentRegistryService.persistRegisteredAgent("https://registered.example", card, "[0.4]"))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("Invalid Agent Card");
+
+        verifyNoInteractions(agentRepository, agentSkillRepository);
+    }
+
+    @ParameterizedTest
+    @MethodSource("malformedCards")
+    void skipsMalformedRefreshBeforeGeneratingAnEmbedding(AgentCard card) {
+        Agent agent = registeredAgent();
+
+        agentRegistryService.refreshCard(agent, card);
+
+        verifyNoInteractions(embeddingService, agentRepository, agentSkillRepository);
+    }
+
+    @ParameterizedTest
+    @MethodSource("malformedCards")
+    void malformedSkillsCannotReplaceTheLastGoodCard(AgentCard card) {
+        Agent agent = registeredAgent();
+        AgentCard previous = agent.getAgentCard();
+        when(agentRepository.findByIdForUpdate(agent.getId())).thenReturn(Optional.of(agent));
+
+        agentRegistryService.persistCardRefresh(agent.getId(), agent.getUrl(), agent.getLockVersion(), card, "[0.4]");
+
+        assertThat(agent.getAgentCard()).isSameAs(previous);
+        assertThat(agent.getName()).isEqualTo("Original");
+        verifyNoInteractions(agentSkillRepository);
+        verify(agentRepository, never()).updateEmbedding(any(), any());
+    }
+
+    @Test
+    void discardsRefreshWhenAgentWasRemovedDuringEmbedding() {
+        Agent observed = registeredAgent();
+        when(agentRepository.findByIdForUpdate(observed.getId())).thenReturn(Optional.empty());
+
+        agentRegistryService.persistCardRefresh(observed.getId(), observed.getUrl(), observed.getLockVersion(),
+                new AgentCard("Changed", null, null, "2", List.of(), null, null), "[0.4]");
+
+        verify(agentRepository).findByIdForUpdate(observed.getId());
+        verifyNoMoreInteractions(agentRepository);
+        verifyNoInteractions(agentSkillRepository);
+    }
+
+    @Test
+    void discardsRefreshWhenUrlChangedEvenWithTheSameLockVersion() {
+        Agent agent = registeredAgent();
+        AgentCard previous = agent.getAgentCard();
+        when(agentRepository.findByIdForUpdate(agent.getId())).thenReturn(Optional.of(agent));
+
+        agentRegistryService.persistCardRefresh(agent.getId(), "https://old.example", agent.getLockVersion(),
+                new AgentCard("Changed", null, null, "2", List.of(), null, null), "[0.4]");
+
+        assertThat(agent.getAgentCard()).isSameAs(previous);
+        assertThat(agent.getName()).isEqualTo("Original");
         verifyNoInteractions(agentSkillRepository);
         verify(agentRepository, never()).updateEmbedding(any(), any());
     }

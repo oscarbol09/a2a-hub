@@ -1,7 +1,9 @@
 package dev.a2ahub.agent;
 
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
 import java.util.regex.Pattern;
 
@@ -27,7 +29,32 @@ public record AgentCard(
         supportedInterfaces = supportedInterfaces != null ? supportedInterfaces : List.of();
     }
 
-    public record Skill(String id, String name, String description, List<String> tags) {}
+    public record Skill(String id, String name, String description, List<String> tags) {
+        public Skill {
+            tags = tags != null ? tags : List.of();
+        }
+
+        String idOrNormalizedName() {
+            if (id != null && !id.isBlank()) {
+                return id;
+            }
+            return name == null || name.isBlank() ? null : name.toLowerCase(Locale.ROOT).replace(" ", "_");
+        }
+    }
+
+    boolean hasValidSkills() {
+        var ids = new HashSet<String>();
+        for (Skill skill : skills) {
+            if (skill == null) {
+                return false;
+            }
+            String id = skill.idOrNormalizedName();
+            if (id != null && !ids.add(id)) {
+                return false;
+            }
+        }
+        return true;
+    }
 
     public record AgentInterface(String url, String protocolBinding, String protocolVersion) {}
 

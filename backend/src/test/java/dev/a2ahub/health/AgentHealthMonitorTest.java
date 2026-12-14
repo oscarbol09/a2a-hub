@@ -1,5 +1,8 @@
 package dev.a2ahub.health;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import dev.a2ahub.agent.Agent;
 import dev.a2ahub.agent.AgentCard;
 import dev.a2ahub.agent.AgentRepository;
@@ -13,6 +16,7 @@ import org.junit.jupiter.api.extension.ExtendWith;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
+import org.slf4j.LoggerFactory;
 import org.springframework.core.task.SimpleAsyncTaskExecutor;
 import org.springframework.web.client.RestClient;
 
@@ -126,10 +130,22 @@ class AgentHealthMonitorTest {
         when(responseSpec.body(AgentCard.class)).thenReturn(card);
         when(persistenceService.recordProbeResult(eq(agent.getId()), eq(agent.getUrl()), eq("HEALTHY"), anyInt(), isNull()))
                 .thenReturn(agent);
-        doThrow(new IllegalStateException("model unavailable")).when(registryService).refreshCard(agent, card);
+        doThrow(new IllegalStateException("model unavailable\nadditional details")).when(registryService).refreshCard(agent, card);
 
-        assertThat(healthMonitor.checkAgent(agent).status()).isEqualTo("HEALTHY");
-        verify(registryService).refreshCard(agent, card);
+        Logger logger = (Logger) LoggerFactory.getLogger(AgentHealthMonitor.class);
+        var appender = new ListAppender<ILoggingEvent>();
+        appender.start();
+        logger.addAppender(appender);
+        try {
+            assertThat(healthMonitor.checkAgent(agent).status()).isEqualTo("HEALTHY");
+            assertThat(appender.list).extracting(ILoggingEvent::getFormattedMessage)
+                    .anySatisfy(message -> assertThat(message)
+                            .contains(agent.getId().toString(), "model unavailable")
+                            .doesNotContain("additional details"));
+        } finally {
+            logger.detachAppender(appender);
+            appender.stop();
+        }
     }
 
     @Test
@@ -323,6 +339,12 @@ class AgentHealthMonitorTest {
         when(requestHeadersUriSpec.uri(URI.create("https://fast.agent.io/.well-known/agent-card.json"))).thenReturn(fastUriSpec);
         when(requestHeadersUriSpec.uri(URI.create("https://slow.agent.io/.well-known/agent-card.json"))).thenReturn(slowUriSpec);
 
+        Agent observed = new Agent();
+        observed.setId(fastAgentId);
+        observed.setUrl("https://fast.agent.io");
+        when(persistenceService.recordProbeResult(eq(fastAgentId), eq(observed.getUrl()), eq("HEALTHY"), anyInt(), isNull()))
+                .thenReturn(observed);
+
         CompletableFuture<Void> runFuture = CompletableFuture.runAsync(() -> healthMonitor.runHealthChecks());
 
         assertThat(slowAgentStartedLatch.await(3, TimeUnit.SECONDS)).isTrue();
@@ -335,6 +357,8 @@ class AgentHealthMonitorTest {
         runFuture.get(5, TimeUnit.SECONDS);
 
         verify(persistenceService, timeout(1000)).recordProbeResult(eq(slowAgentId), eq("https://slow.agent.io"), eq("HEALTHY"), anyInt(), isNull());
+        verify(registryService).refreshCard(observed, fastCard);
+        verifyNoMoreInteractions(registryService);
     }
 
     @Test

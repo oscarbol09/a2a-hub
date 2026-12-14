@@ -182,8 +182,11 @@ public class AgentHealthMonitor {
             try {
                 registryService.refreshCard(observed, probe.card());
             } catch (RuntimeException failure) {
-                log.warn("Agent card refresh failed for {}. Will retry on the next probe ({})",
-                        result.agentId(), failure.getClass().getSimpleName());
+                String message = failure.getMessage();
+                String detail = message == null ? "" : message.substring(0, Math.min(message.length(), 1024))
+                        .lines().findFirst().orElse("");
+                log.warn("Agent card refresh failed for {}. Will retry on the next probe ({}: {})",
+                        result.agentId(), failure.getClass().getSimpleName(), detail);
             }
         }
     }
