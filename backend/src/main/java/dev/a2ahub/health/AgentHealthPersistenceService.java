@@ -55,19 +55,19 @@ public class AgentHealthPersistenceService {
      * the stale probe result is safely discarded to prevent overwriting the new registration.
      */
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public void recordProbeResult(UUID agentId, String probedUrl, String newStatus, int latencyMs, String errorMessage) {
+    public Agent recordProbeResult(UUID agentId, String probedUrl, String newStatus, int latencyMs, String errorMessage) {
         try {
             Agent agent = agentRepository.findById(agentId).orElse(null);
             if (agent == null) {
                 log.warn("Agent {} not found during health result recording; skipping", agentId);
-                return;
+                return null;
             }
 
             // Fencing: Discard stale probe if agent endpoint was re-registered or updated while probe was in flight
             if (probedUrl != null && !Objects.equals(agent.getUrl(), probedUrl)) {
                 log.warn("Discarding stale health probe result for agent {} ({}): probed URL [{}] does not match current registered URL [{}]",
                         agent.getName(), agentId, probedUrl, agent.getUrl());
-                return;
+                return null;
             }
 
             String previousStatus = agent.getStatus();
@@ -104,11 +104,13 @@ public class AgentHealthPersistenceService {
                 log.trace("Agent {} state unchanged ({}). WebSocket event suppressed to prevent client DOM thrashing.",
                         agentId, newStatus);
             }
+            return agent;
         } catch (ObjectOptimisticLockingFailureException e) {
             log.warn("Optimistic locking conflict recording health check for agent {}: concurrent update detected", agentId);
         } catch (Exception e) {
             log.error("Failed to persist health probe result for agent {}: {}", agentId, e.getMessage(), e);
         }
+        return null;
     }
 
     private String sanitizeErrorMessage(String errorMsg) {

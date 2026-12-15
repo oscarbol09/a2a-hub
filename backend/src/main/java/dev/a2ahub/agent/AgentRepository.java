@@ -17,6 +17,11 @@ public interface AgentRepository extends JpaRepository<Agent, UUID> {
 
     boolean existsByUrl(String url);
 
+    record ProbeTarget(UUID id, String name, String url) {}
+
+    @Query("SELECT new dev.a2ahub.agent.AgentRepository$ProbeTarget(a.id, a.name, a.url) FROM Agent a")
+    List<ProbeTarget> findProbeTargets();
+
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("SELECT a FROM Agent a WHERE a.id = :id")
     Optional<Agent> findByIdForUpdate(@Param("id") UUID id);

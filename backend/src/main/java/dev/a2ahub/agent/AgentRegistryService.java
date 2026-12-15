@@ -11,12 +11,14 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.data.domain.Sort;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.client.RestClient;
 
 import java.net.URI;
 import java.util.List;
 import java.util.Locale;
+import java.util.Objects;
 import java.util.UUID;
 
 @Service
@@ -76,9 +78,7 @@ public class AgentRegistryService {
             throw new IllegalStateException("Failed to fetch agent card from " + fetchUrl + ": " + e.getMessage());
         }
 
-        if (card == null || card.name() == null) {
-            throw new IllegalStateException("Invalid Agent Card received from " + fetchUrl);
-        }
+        validateRegistrationCard(card, fetchUrl);
 
         // Generate vector embedding for semantic discovery before DB transaction
         String embeddingVector = embeddingService.generateAgentEmbedding(card);
@@ -148,38 +148,23 @@ public class AgentRegistryService {
         return sb.toString();
     }
 
+    private static void validateRegistrationCard(AgentCard card, String url) {
+        if (card == null || card.name() == null || !card.hasValidSkills()) {
+            throw new IllegalStateException("Invalid Agent Card received from " + url);
+        }
+    }
+
     @Transactional
     public Agent persistRegisteredAgent(String agentUrl, AgentCard card, String embeddingVector) {
+        validateRegistrationCard(card, agentUrl);
         Agent agent = new Agent();
-        agent.setName(card.name());
-        agent.setDescription(card.description());
+        applyCard(agent, card);
         agent.setUrl(agentUrl);
-        agent.setVersion(card.version());
-        agent.setAgentCard(card);
         agent.setStatus("HEALTHY");
 
         Agent savedAgent = agentRepository.save(agent);
 
-        // Sync individual skills into relational table for fast index querying
-        if (card.skills() != null && !card.skills().isEmpty()) {
-            List<AgentSkillEntity> skillEntities = card.skills().stream().map(s -> {
-                AgentSkillEntity entity = new AgentSkillEntity();
-                entity.setAgent(savedAgent);
-                boolean hasName = s.name() != null && !s.name().isBlank();
-                String skillId = s.id();
-                if (skillId == null || skillId.isBlank()) {
-                    skillId = hasName
-                            ? s.name().toLowerCase(Locale.ROOT).replace(" ", "_")
-                            : "unnamed_skill_" + UUID.randomUUID();
-                }
-                entity.setSkillId(skillId);
-                entity.setName(hasName ? s.name() : "Unnamed Skill");
-                entity.setDescription(s.description());
-                entity.setTags(s.tags() != null ? s.tags() : List.of());
-                return entity;
-            }).toList();
-            agentSkillRepository.saveAll(skillEntities);
-        }
+        saveSkills(savedAgent, card);
 
         if (embeddingVector != null) {
             try {
@@ -190,6 +175,62 @@ public class AgentRegistryService {
         }
 
         return savedAgent;
+    }
+
+    @Transactional(propagation = Propagation.NEVER)
+    public void refreshCard(Agent observed, AgentCard card) {
+        if (card == null || card.name() == null || card.name().isBlank()
+                || card.equals(observed.getAgentCard())) {
+            return;
+        }
+        if (!card.hasValidSkills()) {
+            log.warn("Skipping card refresh for agent {}: null skill or duplicate skill ID", observed.getId());
+            return;
+        }
+        String vector = embeddingService.generateAgentEmbedding(card);
+        if (vector == null) {
+            throw new IllegalStateException("Agent embedding unavailable");
+        }
+        applicationContext.getBean(AgentRegistryService.class)
+                .persistCardRefresh(observed.getId(), observed.getUrl(), observed.getLockVersion(), card, vector);
+    }
+
+    @Transactional
+    public void persistCardRefresh(UUID id, String url, Long version, AgentCard card, String vector) {
+        Agent agent = agentRepository.findByIdForUpdate(id).orElse(null);
+        if (agent == null || !Objects.equals(url, agent.getUrl())
+                || !Objects.equals(version, agent.getLockVersion()) || !card.hasValidSkills()) {
+            return;
+        }
+        applyCard(agent, card);
+        agentSkillRepository.deleteByAgentId(id);
+        agentSkillRepository.flush();
+        saveSkills(agent, card);
+        agentRepository.updateEmbedding(id, vector);
+    }
+
+    private void applyCard(Agent agent, AgentCard card) {
+        agent.setName(card.name());
+        agent.setDescription(card.description());
+        agent.setVersion(card.version());
+        agent.setAgentCard(card);
+    }
+
+    private void saveSkills(Agent agent, AgentCard card) {
+        if (!card.skills().isEmpty()) {
+            List<AgentSkillEntity> skillEntities = card.skills().stream().map(s -> {
+                AgentSkillEntity entity = new AgentSkillEntity();
+                entity.setAgent(agent);
+                boolean hasName = s.name() != null && !s.name().isBlank();
+                String skillId = s.idOrNormalizedName();
+                entity.setSkillId(skillId != null ? skillId : "unnamed_skill_" + UUID.randomUUID());
+                entity.setName(hasName ? s.name() : "Unnamed Skill");
+                entity.setDescription(s.description());
+                entity.setTags(s.tags());
+                return entity;
+            }).toList();
+            agentSkillRepository.saveAll(skillEntities);
+        }
     }
 
     public List<Agent> findAll(int page, int size) {
