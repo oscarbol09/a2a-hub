@@ -9,7 +9,9 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.ZonedDateTime;
 import java.util.List;
+import java.util.Collection;
 import java.util.UUID;
+
 
 public interface HealthCheckRepository extends JpaRepository<HealthCheckLog, Long> {
 
@@ -40,4 +42,21 @@ public interface HealthCheckRepository extends JpaRepository<HealthCheckLog, Lon
 
     @Query("SELECT AVG(h.latencyMs) FROM HealthCheckLog h WHERE h.status = 'HEALTHY' AND h.checkedAt >= :since")
     Double calculateAverageHealthyLatency(@Param("since") ZonedDateTime since);
+
+    @Query(value = """
+        SELECT DISTINCT ON (h.agent_id)
+               h.agent_id AS "agentId",
+               h.latency_ms AS "latencyMs"
+        FROM health_checks h
+        WHERE h.agent_id IN (:agentIds)
+        ORDER BY h.agent_id, h.checked_at DESC, h.id DESC
+        """, nativeQuery = true)
+List<LatestLatencyProjection> findLatestLatenciesByAgentIds(
+        @Param("agentIds") Collection<UUID> agentIds
+);
+interface LatestLatencyProjection {
+    UUID getAgentId();
+
+    Integer getLatencyMs();
+}
 }

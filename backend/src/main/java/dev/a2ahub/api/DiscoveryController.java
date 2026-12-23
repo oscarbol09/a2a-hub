@@ -2,6 +2,8 @@ package dev.a2ahub.api;
 
 import dev.a2ahub.agent.AgentDiscoveryService;
 import dev.a2ahub.agent.AgentResponse;
+import dev.a2ahub.mapping.AgentResponseMapper;
+
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
@@ -11,9 +13,14 @@ import java.util.List;
 public class DiscoveryController {
 
     private final AgentDiscoveryService discoveryService;
+    private final AgentResponseMapper agentResponseMapper;
 
-    public DiscoveryController(AgentDiscoveryService discoveryService) {
+    public DiscoveryController(
+            AgentDiscoveryService discoveryService,
+            AgentResponseMapper agentResponseMapper
+    ) {
         this.discoveryService = discoveryService;
+        this.agentResponseMapper = agentResponseMapper;
     }
 
     @GetMapping("/discover")
@@ -25,9 +32,9 @@ public class DiscoveryController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size
     ) {
-        return discoveryService.discover(skill, tag, capability, q, page, size).stream()
-                .map(AgentResponse::fromEntity)
-                .toList();
+        return agentResponseMapper.toResponses(
+                discoveryService.discover(skill, tag, capability, q, page, size)
+        );
     }
 
     @GetMapping("/discover/semantic")
@@ -35,9 +42,9 @@ public class DiscoveryController {
             @RequestParam String q,
             @RequestParam(defaultValue = "10") int limit
     ) {
-        return discoveryService.discoverSemanticWithScores(q, limit).stream()
-                .map(result -> AgentResponse.fromEntity(result.agent(), result.similarityScore()))
-                .toList();
+        return agentResponseMapper.toScoredResponses(
+                discoveryService.discoverSemanticWithScores(q, limit)
+        );
     }
 
     @GetMapping("/skills")

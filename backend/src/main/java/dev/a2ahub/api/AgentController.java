@@ -1,6 +1,7 @@
 package dev.a2ahub.api;
 
 import dev.a2ahub.agent.AgentRegistryService;
+import dev.a2ahub.mapping.AgentResponseMapper;
 import dev.a2ahub.agent.AgentResponse;
 import dev.a2ahub.agent.RegisterAgentRequest;
 import jakarta.validation.Valid;
@@ -15,9 +16,14 @@ import java.util.UUID;
 public class AgentController {
 
     private final AgentRegistryService agentRegistryService;
+    private final AgentResponseMapper agentResponseMapper;
 
-    public AgentController(AgentRegistryService agentRegistryService) {
+    public AgentController(
+            AgentRegistryService agentRegistryService,
+            AgentResponseMapper agentResponseMapper
+    ) {
         this.agentRegistryService = agentRegistryService;
+        this.agentResponseMapper = agentResponseMapper;
     }
 
     @PostMapping
@@ -31,9 +37,9 @@ public class AgentController {
             @RequestParam(defaultValue = "0") int page,
             @RequestParam(defaultValue = "50") int size
     ) {
-        return agentRegistryService.findAll(page, size).stream()
-                .map(AgentResponse::fromEntity)
-                .toList();
+        return agentResponseMapper.toResponses(
+                agentRegistryService.findAll(page, size)
+        );
     }
 
     @GetMapping("/{id}")
