@@ -1,13 +1,9 @@
 package dev.a2ahub.agent;
-
 import com.fasterxml.jackson.annotation.JsonInclude;
 
 import java.time.ZonedDateTime;
 import java.util.UUID;
 
-/**
- * Immutable API response DTO for Agent details, decoupling database entity from HTTP contract.
- */
 public record AgentResponse(
         UUID id,
         String name,
@@ -20,16 +16,27 @@ public record AgentResponse(
         AgentCard agentCard,
         ZonedDateTime registeredAt,
         ZonedDateTime lastSeenAt,
-        @JsonInclude(JsonInclude.Include.NON_NULL) Double similarityScore
+        @JsonInclude(JsonInclude.Include.NON_NULL) Double similarityScore,
+        @JsonInclude(JsonInclude.Include.NON_NULL) Integer latencyMs
 ) {
+
     public static AgentResponse fromEntity(Agent agent) {
-        return fromEntity(agent, null);
+        return fromEntity(agent, null, null);
     }
 
     public static AgentResponse fromEntity(Agent agent, Double similarityScore) {
+        return fromEntity(agent, similarityScore, null);
+    }
+
+    public static AgentResponse fromEntity(
+            Agent agent,
+            Double similarityScore,
+            Integer latencyMs
+    ) {
         if (agent == null) {
             return null;
         }
+
         return new AgentResponse(
                 agent.getId(),
                 agent.getName(),
@@ -42,7 +49,8 @@ public record AgentResponse(
                 agent.getAgentCard(),
                 agent.getRegisteredAt(),
                 agent.getLastSeenAt(),
-                similarityScore
+                similarityScore,
+                latencyMs
         );
     }
 }

@@ -1,5 +1,7 @@
 package dev.a2ahub.api;
 
+import dev.a2ahub.agent.AgentResponse;
+import dev.a2ahub.mapping.AgentResponseMapper;
 import dev.a2ahub.agent.Agent;
 import dev.a2ahub.agent.AgentDiscoveryService;
 import dev.a2ahub.security.ApiKeyAuthFilter;
@@ -13,6 +15,7 @@ import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
+
 import java.util.List;
 import java.util.UUID;
 
@@ -21,6 +24,7 @@ import static org.mockito.Mockito.when;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
+import static org.mockito.ArgumentMatchers.any;
 
 @WebMvcTest(DiscoveryController.class)
 @Import({SecurityProperties.class, ApiKeyAuthFilter.class})
@@ -32,6 +36,8 @@ class DiscoveryControllerTest {
 
     @MockitoBean
     private AgentDiscoveryService discoveryService;
+    @MockitoBean
+    private AgentResponseMapper agentResponseMapper;
 
     @Test
     @DisplayName("GET /api/v1/discover - Should discover agents with query parameters and pagination")
@@ -43,6 +49,8 @@ class DiscoveryControllerTest {
 
         when(discoveryService.discover("web_search", "news", "streaming", "technology", 0, 50))
                 .thenReturn(List.of(agent));
+        when(agentResponseMapper.toResponses(List.of(agent)))
+                .thenReturn(List.of(AgentResponse.fromEntity(agent)));
 
         mockMvc.perform(get("/api/v1/discover")
                         .param("skill", "web_search")
@@ -70,6 +78,12 @@ class DiscoveryControllerTest {
                 .thenReturn(List.of(new AgentDiscoveryService.ScoredAgent(agent, 0.73),
                         new AgentDiscoveryService.ScoredAgent(agent, 0.0),
                         new AgentDiscoveryService.ScoredAgent(agent, null)));
+        when(agentResponseMapper.toScoredResponses(any()))
+        .thenReturn(List.of(
+                AgentResponse.fromEntity(agent, 0.73),
+                AgentResponse.fromEntity(agent, 0.0),
+                AgentResponse.fromEntity(agent, null)
+        ));
 
         mockMvc.perform(get("/api/v1/discover/semantic")
                         .param("q", "machine learning pipelines")

@@ -2,6 +2,7 @@ package dev.a2ahub.config;
 
 import dev.a2ahub.agent.AgentRegistryService;
 import dev.a2ahub.api.AgentController;
+import dev.a2ahub.mapping.AgentResponseMapper;
 import dev.a2ahub.security.ApiKeyAuthFilter;
 import dev.a2ahub.security.RateLimitFilter;
 import dev.a2ahub.security.SecurityProperties;
@@ -32,6 +33,9 @@ class SecurityHeadersFilterTest {
 
     @MockitoBean
     private AgentRegistryService registryService;
+
+    @MockitoBean
+    private AgentResponseMapper agentResponseMapper;
 
     @Test
     void addsSecurityHeadersToUnauthorizedResponses() throws Exception {

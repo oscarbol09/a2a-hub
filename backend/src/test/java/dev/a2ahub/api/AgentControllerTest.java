@@ -1,5 +1,8 @@
 package dev.a2ahub.api;
 
+
+import dev.a2ahub.agent.AgentResponse;
+import dev.a2ahub.mapping.AgentResponseMapper;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import dev.a2ahub.agent.Agent;
 import dev.a2ahub.agent.AgentNotFoundException;
@@ -24,6 +27,8 @@ import static org.mockito.Mockito.*;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+
+
 @WebMvcTest(AgentController.class)
 @Import({SecurityProperties.class, ApiKeyAuthFilter.class})
 @DisplayName("AgentController Web Slice Tests")
@@ -37,6 +42,8 @@ class AgentControllerTest {
 
     @MockitoBean
     private AgentRegistryService agentRegistryService;
+    @MockitoBean
+    private AgentResponseMapper agentResponseMapper;
 
     @Test
     @DisplayName("POST /api/v1/agents - Should register new agent successfully")
@@ -101,6 +108,8 @@ class AgentControllerTest {
         agent.setUrl("https://alpha.test.io");
 
         when(agentRegistryService.findAll(0, 50)).thenReturn(List.of(agent));
+        when(agentResponseMapper.toResponses(List.of(agent)))
+            .thenReturn(List.of(AgentResponse.fromEntity(agent)));
 
         mockMvc.perform(get("/api/v1/agents"))
                 .andExpect(status().isOk())
